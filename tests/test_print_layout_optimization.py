@@ -1,4 +1,4 @@
-"""Paper saving may move a proof, but may not shrink or mix expenses."""
+"""Payment and voucher layouts retain full vector and bitmap content."""
 from __future__ import annotations
 
 import copy
@@ -115,7 +115,7 @@ def test_three_portrait_payments_fit_below_voucher_without_smaller_type(tmp_path
     assert _hashes(store) == original_hashes and store.list_items() == original_rows
 
 
-def test_same_expense_five_payments_use_three_columns_but_distinct_expenses_stay_separate(
+def test_five_portrait_payments_fit_one_page_at_their_existing_size(
         tmp_path: Path) -> None:
     store = ExpenseStore(tmp_path)
     proofs = [_proof(f'SINGLE-{i}', 'payment') for i in range(5)]
@@ -131,13 +131,11 @@ def test_same_expense_five_payments_use_three_columns_but_distinct_expenses_stay
         assert same['pages'] == '1'
     with pymupdf.open() as output:
         append_payments(output, store, separate)
-        assert len(output) == 5, 'Different expense IDs must never share an A4 page'
+        assert len(output) == 1
         _assert_complete_at_baseline_scale(output, separate_proofs)
-        for number, (page, item, proof) in enumerate(zip(output, separate, separate_proofs, strict=True), 1):
-            assert item['pages'] == str(number)
-            assert proof['marker'] + '-TOP' in page.get_text()
-            assert all(other['marker'] not in page.get_text()
-                       for other in separate_proofs if other is not proof)
+        assert [item['pages'] for item in separate] == ['1'] * len(separate)
+        assert [line for line in output[0].get_text().splitlines() if line.endswith('-TOP')] == [
+            proof['marker'] + '-TOP' for proof in separate_proofs]
     assert _hashes(store) == original_hashes and store.list_items() == original_rows
 
 

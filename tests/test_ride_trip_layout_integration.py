@@ -106,14 +106,14 @@ def test_mismatched_taxi_amounts_cannot_publish_preview_or_export_and_keep_origi
     assert list((store.root / '导出').iterdir()) == []
 
 
-def test_confirmed_taxi_payment_only_retains_its_quarter_sheet_rule(tmp_path: Path) -> None:
+def test_confirmed_taxi_payment_only_uses_its_explicit_payment_layout(tmp_path: Path) -> None:
     store = ExpenseStore(tmp_path)
     item = store.create({'title': 'Confirmed payment', 'category': '打车', 'amount': '18.00',
                          'material_basis': 'payment_only'})
     item = store.add_attachment(item['id'], 'payment.pdf', proof('CONFIRMED PAYMENT'), 'payment')
     before = unchanged_snapshot(store)
     result = create_expense_print_preview(store, item['id'], item['version'])
-    assert result['complete'] and result['missing'] == [] and '2×2' in result['layout']
+    assert result['complete'] and result['missing'] == [] and '每页最多6份' in result['layout']
     with pymupdf.open(store.root / '导出' / result['pdf']) as document:
         assert len(document) == 1 and 'CONFIRMED PAYMENT' in document[0].get_text()
     assert unchanged_snapshot(store) == before

@@ -1,4 +1,4 @@
-"""Complete vector proofs, packed at baseline scale within each expense only."""
+"""Print complete payment proofs, retaining vector PDF content."""
 from __future__ import annotations
 
 from contextlib import ExitStack
@@ -11,12 +11,6 @@ import pymupdf
 from invoice_print_layout.layout import A4_WIDTH, A4_HEIGHT
 from invoice_print_layout.report_source import ReportSource
 from invoice_print_layout.print_packing import pack_fixed_sizes
-
-
-def payment_groups(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    from invoice_print_layout.report_snapshot import material_batches, snapshot
-    return [group for group in material_batches(snapshot(items))
-            if group[0].get('material_basis') == 'payment_only']
 
 
 def supplementary_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
@@ -42,9 +36,11 @@ def supplementary_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
     return sorted(selected, key=lambda attachment: (attachment['name'], attachment['id']))
 
 
-def _append_payments_base(output: pymupdf.Document, store: ReportSource, items: list[dict[str, Any]]) -> None:
+def append_payments(output: pymupdf.Document, store: ReportSource, items: list[dict[str, Any]],
+                    *, page_offset: int = 0) -> None:
+    """Fill A4 pages in expense order, left to right and then top to bottom."""
     slot = 0
-    cell_w, cell_h = (A4_WIDTH - 36) / 2, (A4_HEIGHT - 36) / 2
+    cell_w, cell_h = (A4_WIDTH - 48) / 3, (A4_HEIGHT - 36) / 2
     for item in items:
         page_numbers: set[int] = set()
         attachments = [a for a in item['attachments'] if a['role'] == 'payment' and a['available']]
@@ -61,19 +57,21 @@ def _append_payments_base(output: pymupdf.Document, store: ReportSource, items: 
                 else:
                     source = pymupdf.open('pdf', original.convert_to_pdf())
                 try:
+                    if not len(source):
+                        raise ValueError('支付凭证没有可读取页面')
                     for page in range(len(source)):
                         if slot == 0:
                             output.new_page(width=A4_WIDTH, height=A4_HEIGHT)
-                        left = 12 + (slot % 2) * (cell_w + 12)
-                        top = 12 + (slot // 2) * (cell_h + 12)
+                        left = 12 + (slot % 3) * (cell_w + 12)
+                        top = 12 + (slot // 3) * (cell_h + 12)
                         output[-1].show_pdf_page(pymupdf.Rect(left, top, left + cell_w, top + cell_h), source, page, keep_proportion=True)
-                        page_numbers.add(len(output))
-                        slot = (slot + 1) % 4
+                        page_numbers.add(page_offset + len(output))
+                        slot = (slot + 1) % 6
                 finally:
                     if source is not original:
                         source.close()
         item['pages'] = ','.join(str(p) for p in sorted(page_numbers))
-        item['layout'] = '仅支付凭证：当前费用A4纸2×2，不同费用分别起页，完整缩放不裁切'
+        item['layout'] = '仅支付凭证：A4纸3列×2行，每页最多6份，完整等比缩放不裁切'
 
 
 def _append_invoice_payments_base(output: pymupdf.Document, store: ReportSource, item: dict[str, Any],
@@ -217,15 +215,6 @@ def _append_at_baseline_size(output: pymupdf.Document, baseline: pymupdf.Documen
         start = len(output) + 1
         output.insert_pdf(chosen)
         item['pages'] = ','.join(str(number) for number in range(start, len(output) + 1))
-
-
-def append_payments(output: pymupdf.Document, store: ReportSource, items: list[dict[str, Any]]) -> None:
-    """Each expense starts a fresh page, including when given a batch of fees."""
-    for item in items:
-        with pymupdf.open() as baseline:
-            _append_payments_base(baseline, store, [item])
-            attachments = [a for a in item['attachments'] if a['role'] == 'payment' and a['available']]
-            _append_at_baseline_size(output, baseline, store, item, attachments)
 
 
 def append_invoice_payments(output: pymupdf.Document, store: ReportSource, item: dict[str, Any],

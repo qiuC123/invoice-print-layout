@@ -178,8 +178,8 @@ def test_existing_multipage_payment_only_keeps_page_offsets_with_table(
     before = unchanged_snapshot(store)
     result = reimbursement.create_report(store, [item['id']], submit=False, include_table=True)
     with pymupdf.open(store.root / '导出' / result['pdf']) as document:
-        assert len(document) == 4
+        assert len(document) == 3
         for index in range(9):
             assert f'PAYMENT_{index}' in ''.join(page.get_text() for page in document)
-    assert captured[0]['pages'] == '2,3,4'
+    assert captured[0]['pages'] == '2,3'
     assert unchanged_snapshot(store) == before

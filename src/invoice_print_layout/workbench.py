@@ -123,7 +123,7 @@ def _evaluate_materials(category: str, roles: set[str], *, legacy: bool, materia
     if material_basis == 'payment_only':
         return {'missing': [] if 'payment' in roles else ['支付凭证'],
                 'complete': 'payment' in roles, 'alternative': True,
-                'basis': '此事项已确认仅需支付凭证；打印按A4纸2×2排列'}
+                'basis': '此事项已确认仅需支付凭证；打印每张A4最多6份'}
     if category == '打车' and not legacy:
         missing.extend(ROLES[role] for role in ('invoice', 'trip') if role not in roles)
         return {'missing': missing, 'complete': not missing, 'alternative': False,

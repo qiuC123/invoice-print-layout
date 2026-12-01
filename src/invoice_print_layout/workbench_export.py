@@ -40,6 +40,9 @@ def export_items(store: ExpenseStore, ids: list[str]) -> dict[str, str]:
                 raise ValueError('导出临时目录不在工作台内')
             for batch in material_batches(report_snapshot, store):
                 item = batch[0]
+                if item.get('material_basis') == 'payment_only' and not item.get('missing_acknowledged'):
+                    append_payments(output, store, batch)
+                    continue
                 from invoice_print_layout.invoice_two_up import invoice_pairable, append_invoice_pairs
                 if len(batch) > 1 or invoice_pairable(store, item):
                     append_invoice_pairs(output, store, batch)
@@ -55,9 +58,6 @@ def export_items(store: ExpenseStore, ids: list[str]) -> dict[str, str]:
                         output.insert_pdf(source)
                     item['pages'] = ','.join(str(page) for page in range(start, len(output) + 1))
                     item['layout'] = note
-                    continue
-                if item.get('material_basis') == 'payment_only':
-                    append_payments(output, store, batch)
                     continue
                 if invoice_trip_required(item) or invoice_waybill_required(item):
                     ride_package, _ = compose_matter(store, item, staging)
@@ -95,7 +95,6 @@ def export_items(store: ExpenseStore, ids: list[str]) -> dict[str, str]:
                         finally:
                             if converted:
                                 converted.close()
-                # A new item always begins a fresh A4 page; never share spare slots.
             if not len(output):
                 raise ValueError('没有可导出的页面')
             output.save(temp, garbage=4, deflate=True)
@@ -106,7 +105,7 @@ def export_items(store: ExpenseStore, ids: list[str]) -> dict[str, str]:
         temp.replace(pdf)
         def clean(value: object) -> str:
             return str(value).replace('|', '/').replace('\n', ' ').replace('\r', ' ')
-        lines = ['# 项目报销材料清单', '', '打印：A4、每张纸1页。材料按报销表从上到下的项目顺序排列，同一报销子项连续放置；同项目同类别同子项的合格单发票按原字号每张A4上下两张，奇数末张单独一页，额外必需材料保持完整，其他费用分别起页。快递采用发票＋运单明细，付款截图保留为附件。打车发票与行程单按已验证内容边界去除空白和装饰，上下拼版；同笔票据与付款材料仅在原印刷大小不变、原页完整保留且能减少页数时自动重排；其余材料完整缩放，保留原排版。不要再次设置多页合一。导出不代表已经提交或报销。', '',
+        lines = ['# 项目报销材料清单', '', '打印：A4、每张纸1页。材料按报销表从上到下的项目顺序排列，同一报销子项连续放置；同项目同类别同子项的合格单发票按原字号每张A4上下两张，奇数末张单独一页，仅支付凭证每张A4最多6份，同项目同类别同子项内连续费用可合页，其他额外必需材料保持完整。快递采用发票＋运单明细，付款截图保留为附件。打车发票与行程单按已验证内容边界去除空白和装饰，上下拼版；同笔票据与付款材料仅在原印刷大小不变、原页完整保留且能减少页数时自动重排；其余材料完整缩放，保留原排版。不要再次设置多页合一。导出不代表已经提交或报销。', '',
                  '| 事项编号 | 项目 | 类别 | 事项 | 日期 | 金额 | 凭证方式 |', '| --- | --- | --- | --- | --- | ---: | --- |']
         totals: dict[str, int] = {}
         for x in items:

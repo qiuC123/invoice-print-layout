@@ -98,8 +98,7 @@ def test_preview_reuses_real_final_composition_without_template(
             assert page.search_for('PAYMENT 0 TOP')[0].y0 > A4_HEIGHT / 2
             assert page.search_for('PAYMENT 1 TOP')[0].x0 > A4_WIDTH / 2
     if basis == 'payment_only':
-        assert '当前费用' in result['layout'] and '不同费用' in result['layout']
-        assert '可与同项目支付凭证共页' not in result['layout']
+        assert '每页最多6份' in result['layout'] and '此预览仅显示当前费用' in result['layout']
     assert unchanged_snapshot(store) == before
     assert not (store.root / '公司报销模板.xlsx').exists()
 
