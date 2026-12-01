@@ -13,7 +13,8 @@ from invoice_print_layout.layout import A4_HEIGHT, A4_WIDTH
 from invoice_print_layout.payment_layout import _same_printed_content
 from invoice_print_layout.rail_print_layout import _SourcePdf, _open_invoice_pdf, append_rail_tickets, rail_pairable
 from invoice_print_layout.report_types import infer_report_choice, validate_report_choice
-from invoice_print_layout.workbench import CATEGORIES, ExpenseStore
+from invoice_print_layout.workbench import CATEGORIES
+from invoice_print_layout.report_source import ReportSource
 
 MARGIN = 12.0
 GAP = 12.0
@@ -51,7 +52,7 @@ def _item_key(item: dict[str, Any]) -> tuple[str, ...] | None:
     return (item['project_id'], item['category'], choice['report_section'], choice['project_type'], subitem)
 
 
-def _invoice(stack: ExitStack, store: ExpenseStore, item: dict[str, Any]) -> _SourcePdf | None:
+def _invoice(stack: ExitStack, store: ReportSource, item: dict[str, Any]) -> _SourcePdf | None:
     if _item_key(item) is None:
         return None
     invoice = _open_invoice_pdf(stack, store, item, '发票原件与保存时不一致，请重新核对材料')
@@ -83,7 +84,7 @@ def _invoice(stack: ExitStack, store: ExpenseStore, item: dict[str, Any]) -> _So
     return invoice
 
 
-def invoice_pairable(store: ExpenseStore, item: dict[str, Any]) -> bool:
+def invoice_pairable(store: ReportSource, item: dict[str, Any]) -> bool:
     """Read only; uncertain identity, layout, ownership or extra materials fail closed."""
     try:
         if _item_key(item) is None:
@@ -96,14 +97,14 @@ def invoice_pairable(store: ExpenseStore, item: dict[str, Any]) -> bool:
         return False
 
 
-def _current(store: ExpenseStore, batch: list[dict[str, Any]], key: tuple[str, ...]) -> None:
+def _current(store: ReportSource, batch: list[dict[str, Any]], key: tuple[str, ...]) -> None:
     current = {item['id']: item for item in store.get_many([item['id'] for item in batch])}
     if any(item.get('version') != current[item['id']]['version'] or
            _item_key(current[item['id']]) != key for item in batch):
         raise ValueError('费用或发票材料已变化，请刷新后重新生成打印页')
 
 
-def append_invoice_pairs(output: pymupdf.Document, store: ExpenseStore,
+def append_invoice_pairs(output: pymupdf.Document, store: ReportSource,
                          batch: list[dict[str, Any]]) -> None:
     """Append only a proven same-project/category/subitem batch, in supplied order."""
     if (not isinstance(batch, list) or not batch or len(batch) > 200 or

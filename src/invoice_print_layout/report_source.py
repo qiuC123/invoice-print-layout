@@ -1,0 +1,16 @@
+"""The read operations used when composing printable reimbursement pages."""
+from pathlib import Path
+from typing import Any, Protocol
+
+
+class ReportSource(Protocol):
+    @property
+    def root(self) -> Path: ...
+
+    def get(self, item_id: str) -> dict[str, Any]: ...
+
+    def get_many(self, item_ids: list[str]) -> list[dict[str, Any]]: ...
+
+    def attachment_path(self, key: str) -> tuple[Path, str]: ...
+
+    def attachment_records(self, item_id: str) -> dict[str, dict[str, str]]: ...

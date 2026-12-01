@@ -14,7 +14,7 @@ import pymupdf
 from invoice_print_layout.layout import A4_HEIGHT, A4_WIDTH
 from invoice_print_layout.payment_layout import _same_printed_content
 from invoice_print_layout.report_types import validate_report_choice
-from invoice_print_layout.workbench import ExpenseStore
+from invoice_print_layout.report_source import ReportSource
 
 MARGIN = 12.0
 GAP = 12.0
@@ -48,14 +48,12 @@ def _rail_item(item: dict[str, Any]) -> bool:
                 attachments[0].get('role') == 'invoice' and attachments[0].get('available'))
 
 
-def _open_invoice_pdf(stack: ExitStack, store: ExpenseStore, item: dict[str, Any],
+def _open_invoice_pdf(stack: ExitStack, store: ReportSource, item: dict[str, Any],
                       changed_message: str) -> _SourcePdf | None:
     attachment = item['attachments'][0]
-    with store.connect() as db:
-        row = db.execute('SELECT item_id,role,path,digest FROM attachments WHERE id=?',
-                         (attachment['id'],)).fetchone()
+    row = store.attachment_records(item['id']).get(attachment['id'])
     path, _ = store.attachment_path(attachment['id'])
-    if (row is None or row['item_id'] != item['id'] or row['role'] != 'invoice' or
+    if (row is None or row['role'] != 'invoice' or
             Path(row['path']).resolve() != path or path.suffix.lower() != '.pdf'):
         return None
     payload = path.read_bytes()
@@ -66,7 +64,7 @@ def _open_invoice_pdf(stack: ExitStack, store: ExpenseStore, item: dict[str, Any
     return _SourcePdf(source, path, digest)
 
 
-def _ticket(stack: ExitStack, store: ExpenseStore, item: dict[str, Any]) -> _SourcePdf | None:
+def _ticket(stack: ExitStack, store: ReportSource, item: dict[str, Any]) -> _SourcePdf | None:
     if not _rail_item(item):
         return None
     ticket = _open_invoice_pdf(stack, store, item, '高铁原件与保存时不一致，请重新检查材料')
@@ -96,7 +94,7 @@ def _ticket(stack: ExitStack, store: ExpenseStore, item: dict[str, Any]) -> _Sou
     return ticket
 
 
-def rail_pairable(store: ExpenseStore, item: dict[str, Any]) -> bool:
+def rail_pairable(store: ReportSource, item: dict[str, Any]) -> bool:
     """Read only: unknown, extra, tall or multiple proofs retain their old layout."""
     try:
         with ExitStack() as stack:
@@ -105,7 +103,7 @@ def rail_pairable(store: ExpenseStore, item: dict[str, Any]) -> bool:
         return False
 
 
-def append_rail_tickets(output: pymupdf.Document, store: ExpenseStore,
+def append_rail_tickets(output: pymupdf.Document, store: ReportSource,
                         batch: list[dict[str, Any]]) -> None:
     """Append a validated adjacent rail batch; never reorder, crop or shrink.
 

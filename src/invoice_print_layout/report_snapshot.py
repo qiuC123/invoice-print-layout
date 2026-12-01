@@ -6,7 +6,7 @@ import re
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from invoice_print_layout.workbench import ExpenseStore
+    from invoice_print_layout.report_source import ReportSource
 
 from invoice_print_layout.report_types import (REPORT_LABELS, REPORT_ROWS,
                                                REPORT_SECTIONS as TEMPLATE_SECTIONS,
@@ -120,7 +120,7 @@ def snapshot(items: list[dict[str, Any]]) -> dict[str, Any]:
             'rows': rows}
 
 
-def material_batches(report: dict[str, Any], store: ExpenseStore | None = None) -> list[list[dict[str, Any]]]:
+def material_batches(report: dict[str, Any], store: ReportSource | None = None) -> list[list[dict[str, Any]]]:
     """Pair full-size native invoices within one category and table subitem."""
     if store is None:
         return [[item] for item in report['items']]

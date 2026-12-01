@@ -22,6 +22,7 @@ from invoice_print_layout.payment_layout import append_invoice_payments, append_
 from invoice_print_layout.storage import safe_filename_part
 from invoice_print_layout.workbench import ExpenseStore, expense_identifier_keys
 from invoice_print_layout.report_snapshot import material_batches, snapshot
+from invoice_print_layout.report_source import ReportSource
 from invoice_print_layout.ride_proofs import invoice_trip_required
 from invoice_print_layout.courier_proofs import invoice_waybill_required
 from invoice_print_layout.missing_materials import acknowledged_missing_note, validate_acknowledged_sources
@@ -84,31 +85,27 @@ def selected_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
                   key=lambda a: (a['role'] in {'invoice', 'payment'}, a['name']))
 
 
-def validate_ride_originals(store: ExpenseStore, item: dict[str, Any]) -> None:
+def validate_ride_originals(store: ReportSource, item: dict[str, Any]) -> None:
     """A previously checked taxi proof cannot silently become a different PDF."""
-    with store.connect() as db:
-        digests = {row['id']: row['digest'] for row in db.execute(
-            'SELECT id,digest FROM attachments WHERE item_id=?', (item['id'],))}
+    records = store.attachment_records(item['id'])
     for attachment in selected_attachments(item):
         path, _ = store.attachment_path(attachment['id'])
-        digest = digests.get(attachment['id'])
+        digest = records.get(attachment['id'], {}).get('digest')
         if not digest or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError('打车原件与保存时不一致，请重新检查材料；原记录已保留')
 
 
-def validate_courier_originals(store: ExpenseStore, item: dict[str, Any]) -> None:
+def validate_courier_originals(store: ReportSource, item: dict[str, Any]) -> None:
     """Keep the selected invoice and waybill bound to their saved originals."""
-    with store.connect() as db:
-        digests = {row['id']: row['digest'] for row in db.execute(
-            'SELECT id,digest FROM attachments WHERE item_id=?', (item['id'],))}
+    records = store.attachment_records(item['id'])
     for attachment in selected_attachments(item):
         path, _ = store.attachment_path(attachment['id'])
-        digest = digests.get(attachment['id'])
+        digest = records.get(attachment['id'], {}).get('digest')
         if not digest or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError('快递原件与保存时不一致，请重新检查材料；原记录已保留')
 
 
-def compose_matter(store: ExpenseStore, item: dict[str, Any], folder: Path) -> tuple[Path, str]:
+def compose_matter(store: ReportSource, item: dict[str, Any], folder: Path) -> tuple[Path, str]:
     destination = folder / (item['id'] + '.pdf')
     if item.get('missing_acknowledged') and not item['complete']:
         if not selected_attachments(item):

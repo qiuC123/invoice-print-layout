@@ -9,7 +9,7 @@ from typing import Any
 import pymupdf
 
 from invoice_print_layout.layout import A4_WIDTH, A4_HEIGHT
-from invoice_print_layout.workbench import ExpenseStore
+from invoice_print_layout.report_source import ReportSource
 from invoice_print_layout.print_packing import pack_fixed_sizes
 
 
@@ -42,7 +42,7 @@ def supplementary_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
     return sorted(selected, key=lambda attachment: (attachment['name'], attachment['id']))
 
 
-def _append_payments_base(output: pymupdf.Document, store: ExpenseStore, items: list[dict[str, Any]]) -> None:
+def _append_payments_base(output: pymupdf.Document, store: ReportSource, items: list[dict[str, Any]]) -> None:
     slot = 0
     cell_w, cell_h = (A4_WIDTH - 36) / 2, (A4_HEIGHT - 36) / 2
     for item in items:
@@ -76,7 +76,7 @@ def _append_payments_base(output: pymupdf.Document, store: ExpenseStore, items: 
         item['layout'] = '仅支付凭证：当前费用A4纸2×2，不同费用分别起页，完整缩放不裁切'
 
 
-def _append_invoice_payments_base(output: pymupdf.Document, store: ExpenseStore, item: dict[str, Any],
+def _append_invoice_payments_base(output: pymupdf.Document, store: ReportSource, item: dict[str, Any],
                             *, allow_incomplete: bool = False) -> None:
     """Keep each matter together: half-sheet vouchers and quarter-sheet payments."""
     vouchers = sorted((a for a in item['attachments']
@@ -171,7 +171,7 @@ def _same_printed_content(baseline: pymupdf.Document, candidate: pymupdf.Documen
 
 
 def _append_at_baseline_size(output: pymupdf.Document, baseline: pymupdf.Document,
-                             store: ExpenseStore, item: dict[str, Any],
+                             store: ReportSource, item: dict[str, Any],
                              attachments: list[dict[str, Any]]) -> None:
     """Adopt a new placement only when it saves pages at unchanged scale."""
     chosen = baseline
@@ -219,7 +219,7 @@ def _append_at_baseline_size(output: pymupdf.Document, baseline: pymupdf.Documen
         item['pages'] = ','.join(str(number) for number in range(start, len(output) + 1))
 
 
-def append_payments(output: pymupdf.Document, store: ExpenseStore, items: list[dict[str, Any]]) -> None:
+def append_payments(output: pymupdf.Document, store: ReportSource, items: list[dict[str, Any]]) -> None:
     """Each expense starts a fresh page, including when given a batch of fees."""
     for item in items:
         with pymupdf.open() as baseline:
@@ -228,7 +228,7 @@ def append_payments(output: pymupdf.Document, store: ExpenseStore, items: list[d
             _append_at_baseline_size(output, baseline, store, item, attachments)
 
 
-def append_invoice_payments(output: pymupdf.Document, store: ExpenseStore, item: dict[str, Any],
+def append_invoice_payments(output: pymupdf.Document, store: ReportSource, item: dict[str, Any],
                             *, allow_incomplete: bool = False) -> None:
     with pymupdf.open() as baseline:
         _append_invoice_payments_base(baseline, store, item, allow_incomplete=allow_incomplete)

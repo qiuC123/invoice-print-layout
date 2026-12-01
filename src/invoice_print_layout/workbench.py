@@ -881,6 +881,11 @@ class ExpenseStore:
             db.execute('UPDATE expenses SET data=? WHERE id=?', (json.dumps(data, ensure_ascii=False), row['item_id']))
             db.execute('INSERT INTO events(item_id,at,message) VALUES (?,?,?)', (row['item_id'], now(), '材料用途改为：' + ROLES[role]))
 
+    def attachment_records(self, item_id: str) -> dict[str, dict[str, str]]:
+        with self.connect() as db:
+            return {row['id']: dict(row) for row in db.execute(
+                'SELECT id,name,role,path,digest FROM attachments WHERE item_id=?', (item_id,))}
+
     def attachment_path(self, key: str) -> tuple[Path, str]:
         with self.connect() as db:
             row = db.execute('SELECT path,name FROM attachments WHERE id=?', (key,)).fetchone()
