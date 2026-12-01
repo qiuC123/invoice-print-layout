@@ -15,7 +15,7 @@ from invoice_print_layout.payment_layout import append_invoice_payments, append_
 from invoice_print_layout.reimbursement import (
     _full_pages, compose_matter, selected_attachments, validate_ride_originals, validate_courier_originals,
 )
-from invoice_print_layout.workbench import ExpenseStore
+from invoice_print_layout.report_source import ReportSource
 from invoice_print_layout.workbench_runtime import source_build_id
 from invoice_print_layout.ride_proofs import invoice_trip_required
 from invoice_print_layout.courier_proofs import invoice_waybill_required
@@ -33,7 +33,7 @@ def _preview_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
     return [attachment for attachment in item['attachments'] if attachment['available']]
 
 
-def _source_hashes(store: ExpenseStore, item: dict[str, Any]) -> list[dict[str, str]]:
+def _source_hashes(store: ReportSource, item: dict[str, Any]) -> list[dict[str, str]]:
     if item['complete'] and invoice_trip_required(item):
         validate_ride_originals(store, item)
     if item['complete'] and invoice_waybill_required(item):
@@ -43,7 +43,7 @@ def _source_hashes(store: ExpenseStore, item: dict[str, Any]) -> list[dict[str, 
             for attachment in _preview_attachments(item)]
 
 
-def _unchanged(store: ExpenseStore, item: dict[str, Any], sources: list[dict[str, str]], *,
+def _unchanged(store: ReportSource, item: dict[str, Any], sources: list[dict[str, str]], *,
                current: dict[str, Any] | None = None) -> None:
     current = store.get(item['id']) if current is None else current
     if (current['id'] != item['id'] or current['version'] != item['version'] or current['complete'] != item['complete'] or
@@ -51,7 +51,7 @@ def _unchanged(store: ExpenseStore, item: dict[str, Any], sources: list[dict[str
         raise ValueError('预览期间事项或材料已变化，请刷新后重试')
 
 
-def _compose_partial(store: ExpenseStore, item: dict[str, Any], folder: Path) -> tuple[Path, str]:
+def _compose_partial(store: ReportSource, item: dict[str, Any], folder: Path) -> tuple[Path, str]:
     destination = folder / (item['id'] + '-partial.pdf')
     attachments = _preview_attachments(item)
     basis = item.get('material_basis')
@@ -123,7 +123,7 @@ def _cached_result(folder: Path, stem: str, item: dict[str, Any], *,
 
 
 def create_expense_print_preview(
-    store: ExpenseStore, item_id: object, expected_version: object, *, build_id: str | None = None,
+    store: ReportSource, item_id: object, expected_version: object, *, build_id: str | None = None,
 ) -> dict[str, Any]:
     """Create or reuse final-layout pages without verifying or submitting the expense.
 
@@ -135,14 +135,14 @@ def create_expense_print_preview(
 
 
 def create_expense_print_pdf(
-    store: ExpenseStore, item_id: object, expected_version: object, *, build_id: str | None = None,
+    store: ReportSource, item_id: object, expected_version: object, *, build_id: str | None = None,
 ) -> dict[str, Any]:
     """Reuse the final vector PDF without rendering images that a combined report will render again."""
     return _create_expense_print_preview(store, item_id, expected_version, build_id=build_id, render_pages=False)
 
 
 def _create_expense_print_preview(
-    store: ExpenseStore, item_id: object, expected_version: object, *, build_id: str | None,
+    store: ReportSource, item_id: object, expected_version: object, *, build_id: str | None,
     render_pages: bool,
 ) -> dict[str, Any]:
     if not isinstance(item_id, str) or not item_id or not isinstance(expected_version, str) or not expected_version:

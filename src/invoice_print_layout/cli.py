@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Annotated, NoReturn
@@ -31,6 +32,22 @@ settlement_app = typer.Typer(help="结算照片核对草稿：已确认材料、
 app.add_typer(mail_app, name="mail")
 app.add_typer(daily_app, name="daily")
 app.add_typer(settlement_app, name="settlement")
+
+
+@app.command("pack")
+def pack_command(
+    manifest: Annotated[Path, typer.Option("--manifest")],
+    out: Annotated[Path, typer.Option("--out")],
+    template: Annotated[Path, typer.Option("--template")],
+) -> None:
+    """用清单和本地公司模板生成报销 PDF、XLSX 和回执。"""
+    from invoice_print_layout.report_pack import create_pack
+
+    try:
+        receipt = create_pack(manifest, out, template)
+    except (OSError, ValueError) as exc:
+        _abort(str(exc))
+    typer.echo(json.dumps(receipt, ensure_ascii=False))
 
 
 @daily_app.command("chat-pack")

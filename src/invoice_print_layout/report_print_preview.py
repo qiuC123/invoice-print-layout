@@ -15,7 +15,7 @@ from invoice_print_layout.expense_print_preview import (
 from invoice_print_layout.reimbursement import normalize_options
 from invoice_print_layout.report_excel import TEMPLATE_NAME, create_excel
 from invoice_print_layout.report_snapshot import material_batches, snapshot
-from invoice_print_layout.workbench import ExpenseStore
+from invoice_print_layout.report_source import ReportSource
 from invoice_print_layout.workbench_runtime import source_build_id
 
 PREVIEW_FORMAT = 'report-print-preview-v3-invoice-two-up-courier'
@@ -39,7 +39,7 @@ def _cached(folder: Path, stem: str) -> dict[str, Any] | None:
 
 
 def create_report_print_preview(
-    store: ExpenseStore, ids: list[str], options: dict[str, Any] | None = None, *, build_id: str | None = None,
+    store: ReportSource, ids: list[str], options: dict[str, Any] | None = None, *, build_id: str | None = None,
 ) -> dict[str, Any]:
     """Preview any live/historical fee without reviewing, submitting or changing it."""
     if (not isinstance(ids, list) or not ids or len(ids) > 200 or
