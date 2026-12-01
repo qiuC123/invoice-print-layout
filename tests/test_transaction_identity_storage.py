@@ -199,7 +199,9 @@ def test_report_allows_same_digits_from_unknown_or_different_systems(reporting_s
               **({'transaction_identifiers': identifiers('payment')} if scoped else {}))
     result = report.create_report(reporting_store, [a['id'], b['id']], submit=False)
     with pymupdf.open(reporting_store.root / '导出' / result['pdf']) as document:
-        assert len(document) == 2
+        assert len(document) == 1
+        images = document[0].get_image_info(hashes=True)
+        assert len(images) == len({image['digest'] for image in images}) == 2
     assert all(item['stage'] == 'draft' for item in reporting_store.list_items())
 
 

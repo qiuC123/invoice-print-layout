@@ -9,6 +9,7 @@ from typing import Any
 
 import pymupdf
 
+from invoice_print_layout.payment_layout import append_payments
 from invoice_print_layout.expense_print_preview import (
     _source_hashes, _unchanged, create_expense_print_pdf,
 )
@@ -18,7 +19,7 @@ from invoice_print_layout.report_snapshot import material_batches, snapshot
 from invoice_print_layout.report_source import ReportSource
 from invoice_print_layout.workbench_runtime import source_build_id
 
-PREVIEW_FORMAT = 'report-print-preview-v3-invoice-two-up-courier'
+PREVIEW_FORMAT = 'report-print-preview-v4-payment-six'
 
 
 def _cached(folder: Path, stem: str) -> dict[str, Any] | None:
@@ -85,6 +86,14 @@ def create_report_print_preview(
             count = 1
             for batch in material_batches(report, store):
                 item = batch[0]
+                if item.get('material_basis') == 'payment_only' and item['complete'] and not item.get('missing_acknowledged'):
+                    payment_path = staging / ('payments-' + item['id'] + '.pdf')
+                    with pymupdf.open() as payment_pages:  # type: ignore[no-untyped-call]
+                        append_payments(payment_pages, store, batch, page_offset=count)
+                        payment_pages.save(payment_path, garbage=4, deflate=True)
+                        count += len(payment_pages)
+                    materials.append(payment_path)
+                    continue
                 if len(batch) > 1:
                     from invoice_print_layout.invoice_two_up import append_invoice_pairs
                     paired = staging / ('invoices-' + item['id'] + '.pdf')

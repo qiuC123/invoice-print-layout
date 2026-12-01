@@ -290,6 +290,9 @@ def create_report(store: ExpenseStore, ids: list[str], options: dict[str, Any] |
             with pymupdf.open() as output:
                 for batch in material_batches(report_snapshot, store):
                     item = batch[0]
+                    if item.get('material_basis') == 'payment_only' and not item.get('missing_acknowledged'):
+                        append_payments(output, store, batch)
+                        continue
                     if len(batch) > 1:
                         from invoice_print_layout.invoice_two_up import append_invoice_pairs
                         append_invoice_pairs(output, store, batch)
@@ -297,9 +300,6 @@ def create_report(store: ExpenseStore, ids: list[str], options: dict[str, Any] |
                     if item.get('missing_acknowledged') and not selected_attachments(item):
                         item['pages'] = '无材料'
                         item['layout'] = acknowledged_missing_note(item) + '；无材料，不生成凭证页'
-                        continue
-                    if item.get('material_basis') == 'payment_only' and not item.get('missing_acknowledged'):
-                        append_payments(output, store, batch)
                         continue
                     try:
                         package, note = compose_matter(store, item, staging)
@@ -330,7 +330,7 @@ def create_report(store: ExpenseStore, ids: list[str], options: dict[str, Any] |
                 create_excel(template, items, options, staging / 'report.xlsx')
             def clean(value: object) -> str:
                 return str(value).replace('|', '/').replace('\n', ' ').replace('\r', ' ')
-            lines = ['# 报销材料清单', '', '打印：A4、每张纸1页。材料按报销表从上到下的项目顺序排列，同一报销子项连续放置；同项目同类别同子项的合格单发票按原字号每张A4上下两张，奇数末张单独一页，额外必需材料保持完整，其他费用分别起页。快递采用发票＋运单明细，付款截图保留为附件。同笔票据与付款材料仅在原印刷大小不变、原页完整保留且能减少页数时自动重排；其他事项保持各自排版。不要在打印窗口再次设置多页合一。',
+            lines = ['# 报销材料清单', '', '打印：A4、每张纸1页。材料按报销表从上到下的项目顺序排列，同一报销子项连续放置；同项目同类别同子项的合格单发票按原字号每张A4上下两张，奇数末张单独一页，仅支付凭证每张A4最多6份，同项目同类别同子项内连续费用可合页，其他额外必需材料保持完整。快递采用发票＋运单明细，付款截图保留为附件。同笔票据与付款材料仅在原印刷大小不变、原页完整保留且能减少页数时自动重排；其他事项保持各自排版。不要在打印窗口再次设置多页合一。',
                      f"报销人：{clean(options['person'] or '待填写')}；期间：{clean(options['period'])}",
                      f"付款来源：{PAYMENTS[options['payment']][1]}。{'制作成功后自动标记已提交，不代表报销到账。' if submit else '试生成，仅供审阅，未改变提交状态。'}", '',
                      '| 事项编号 | 项目 | 类别 | 事项 | 消费日期 | 金额 | PDF页码 | 排版／凭证方式 | 费用归属人 |',

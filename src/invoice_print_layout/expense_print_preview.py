@@ -22,7 +22,7 @@ from invoice_print_layout.courier_proofs import invoice_waybill_required
 from invoice_print_layout.missing_materials import acknowledged_missing_note
 
 
-PREVIEW_FORMAT = 'expense-print-preview-v4-invoice-two-up-courier-120dpi'
+PREVIEW_FORMAT = 'expense-print-preview-v5-payment-six-120dpi'
 
 
 def _preview_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
@@ -75,7 +75,7 @@ def _compose_partial(store: ReportSource, item: dict[str, Any], folder: Path) ->
             note += '；已收票据A4纸1×2，已收付款截图2×2'
         else:
             append_payments(output, store, [item])
-            note += '；已收付款截图A4纸2×2'
+            note += '；' + item['layout']
         if remaining:
             extra = folder / (item['id'] + '-unclassified.pdf')
             _full_pages([store.attachment_path(attachment['id'])[0] for attachment in remaining], extra)
@@ -204,7 +204,7 @@ def _create_expense_print_preview(
                         page.get_pixmap(dpi=120, alpha=False).save(staging / name)
                         pages.append(name)
             if alternate is None and item.get('material_basis') == 'payment_only':
-                layout += '；此预览仅显示当前费用，不同费用在正式报销包中也分别起页'
+                layout += '；此预览仅显示当前费用，合页结果见整批报销预览'
             result.update(pdf=pdf_name, preview_pages=pages, layout=layout, page_count=page_count)
             artifacts = {name: hashlib.sha256((staging / name).read_bytes()).hexdigest()
                          for name in [pdf_name, *pages]}

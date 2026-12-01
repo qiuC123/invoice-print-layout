@@ -15,6 +15,7 @@ from invoice_print_layout.report_types import (REPORT_LABELS, REPORT_ROWS,
 SECTIONS = {'高铁': 12, '打车': 13, '酒店': 16, '外卖': 17, '餐饮': 19, '快递': 29, '顺丰': 29}
 REPORT_SECTIONS = {**TEMPLATE_SECTIONS, 'rail': '高铁', 'taxi': '打车', 'hotel': '酒店', 'takeout': '外卖'}
 ROWS = {**REPORT_ROWS, 'express': 29, 'sf': 29}
+DYNAMIC_SECTIONS = {'materials', 'printing', 'other'}
 
 
 def display_name(item: dict[str, Any]) -> str:
@@ -44,20 +45,23 @@ def _fixed_row(item: dict[str, Any], section: str) -> int:
     return row
 
 
+def _report_group(item: dict[str, Any], section: str, name: str) -> str:
+    return str(item.get('report_group') or ('雨衣采购' if name == '雨衣采购' and section == 'materials' else ''))
+
+
 def snapshot(items: list[dict[str, Any]]) -> dict[str, Any]:
     from invoice_print_layout.reimbursement_people import allocation_items, person_allocation
     items = allocation_items(items)
     buckets: dict[int, dict[tuple[str, str, str], list[dict[str, Any]]]] = defaultdict(dict)
     grouped: dict[tuple[str, str, str], int] = {}
-    dynamic_sections = {'materials', 'printing', 'other'}
-    reserved = {_fixed_row(item, _section(item)) for item in items if _section(item) not in dynamic_sections}
+    reserved = {_fixed_row(item, _section(item)) for item in items if _section(item) not in DYNAMIC_SECTIONS}
     legacy_groups: dict[tuple[str, str, str], int] = {}
     legacy_counts = {'materials': 0, 'other': 0}
     for item in items:
         section = _section(item)
-        if section in dynamic_sections and not item.get('project_type'):
+        if section in DYNAMIC_SECTIONS and not item.get('project_type'):
             name = display_name(item)
-            group = item.get('report_group', '') or ('雨衣采购' if name == '雨衣采购' and section == 'materials' else '')
+            group = _report_group(item, section, name)
             key = (str(item.get('project_id') or item['project']), section, group or item['id'])
             if key not in legacy_groups:
                 lane = 'materials' if section == 'materials' else 'other'
@@ -68,8 +72,8 @@ def snapshot(items: list[dict[str, Any]]) -> dict[str, Any]:
     for item in items:
         section = _section(item)
         name = display_name(item)
-        group = item.get('report_group', '') or ('雨衣采购' if name == '雨衣采购' and section == 'materials' else '')
-        if section in dynamic_sections:
+        group = _report_group(item, section, name)
+        if section in DYNAMIC_SECTIONS:
             key = (str(item.get('project_id') or item['project']), section,
                    group or (name if item.get('project_type') else item['id']))
             if key not in grouped:
@@ -94,9 +98,9 @@ def snapshot(items: list[dict[str, Any]]) -> dict[str, Any]:
     material_groups: list[dict[str, Any]] = []
     for row, groups in sorted(buckets.items()):
         entries: list[dict[str, Any]] = []
-        for group in groups.values():
-            material_groups.append({'row': row, 'item_ids': [entry['id'] for entry in group]})
-            for entry in group:
+        for group_entries in groups.values():
+            material_groups.append({'row': row, 'item_ids': [entry['id'] for entry in group_entries]})
+            for entry in group_entries:
                 entry['detail_row'] = len(ordered_items) + 2
                 ordered_items.append(by_id[entry['id']])
                 entries.append(entry)
@@ -121,26 +125,33 @@ def snapshot(items: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def material_batches(report: dict[str, Any], store: ReportSource | None = None) -> list[list[dict[str, Any]]]:
-    """Pair full-size native invoices within one category and table subitem."""
-    if store is None:
-        return [[item] for item in report['items']]
+    """Batch adjacent payment-only fees or pair eligible native invoices."""
     from invoice_print_layout.invoice_two_up import invoice_pairable
     groups = {key: index for index, group in enumerate(report['material_groups'])
               for key in group['item_ids']}
     batches: list[list[dict[str, Any]]] = []
     pending: list[dict[str, Any]] = []
-    key: tuple[str, str, int] | None = None
+    key: tuple[str, str, str, int | str] | None = None
     for item in report['items']:
         project = str(item.get('project_id') or item.get('project') or '')
-        current = ((project, str(item['category']), groups[item['id']])
-                   if project and item['id'] in groups and invoice_pairable(store, item) else None)
+        category = str(item['category'])
+        subitem: int | str = groups[item['id']]
+        current = None
+        if item.get('material_basis') == 'payment_only' and item.get('complete') and not item.get('missing_acknowledged'):
+            section = _section(item)
+            # An automatically allocated row for an ungrouped fee does not define a subitem.
+            if section in DYNAMIC_SECTIONS and not item.get('project_type') and not _report_group(item, section, display_name(item)):
+                subitem = section
+            current = ('payment', project, category, subitem)
+        elif store is not None and project and invoice_pairable(store, item):
+            current = ('invoice', project, category, subitem)
         if pending and current != key:
             batches.append(pending); pending = []
         if current is None:
             batches.append([item]); key = None
         else:
             pending.append(item); key = current
-            if len(pending) == 2:
+            if current[0] == 'invoice' and len(pending) == 2:
                 batches.append(pending); pending = []
     if pending:
         batches.append(pending)

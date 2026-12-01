@@ -12,7 +12,7 @@ from typing import Any
 APP_ID = 'invoice-print-layout.workbench'
 INVOICE_APP_ID = 'invoice-print-layout.invoice-assistant'
 APP_MODES = ('workbench', 'invoice')
-CAPABILITIES = ('mail_search', 'category_suggestion', 'automatic_category', 'automatic_rides', 'logistics_projects', 'payment_only_four_up',
+CAPABILITIES = ('mail_search', 'category_suggestion', 'automatic_category', 'automatic_rides', 'logistics_projects', 'payment_only_six_up',
                 'unified_intake', 'expense_review', 'report_snapshot', 'graceful_shutdown', 'photo_management')
 
 
