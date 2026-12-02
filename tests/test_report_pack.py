@@ -30,6 +30,7 @@ def test_pack_matches_workbench_preview_and_publishes_a_receipt(tmp_path: Path,
     manifest.write_text(json.dumps({
         'version': 1, 'source': 'fixture', 'project': {'name': item['project'], 'id': 'fixture'},
         'expenses': [{**item, 'source_id': 'fixture:source', 'reimbursement_person_label': '群昵称',
+                      'rule_category': '住宿', 'requires_payment': True,
                       'attachments': [{**attachment, 'path': attachment['name'],
                                        'sha256': hashlib.sha256((tmp_path / attachment['name']).read_bytes()).hexdigest()}
                                       for attachment in item['attachments']]}],
@@ -60,4 +61,24 @@ def test_pack_matches_workbench_preview_and_publishes_a_receipt(tmp_path: Path,
     with pytest.raises(ValueError, match='SHA-256'):
         create_pack(manifest, tmp_path / 'failed', template)
     assert not (tmp_path / 'failed').exists()
+    assert not list(tmp_path.glob('.invoice-pack-*'))
+
+
+@pytest.mark.parametrize(('changes', 'error'), [
+    ({'rule_category': None}, '请用新版出包清单生成器重做清单'),
+    ({'requires_payment': None}, '请用新版出包清单生成器重做清单'),
+    ({'rule_category': ' '}, 'rule_category须为有效文本'),
+    ({'requires_payment': 'false'}, 'requires_payment 须为布尔值'),
+])
+def test_pack_rejects_missing_or_invalid_rule_fields(tmp_path: Path, changes: dict[str, object], error: str) -> None:
+    row = {'id': 'rail', 'rule_category': '高铁', 'requires_payment': False, **changes}
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps({
+        'version': 1, 'source': 'fixture', 'project': {'id': 'demo', 'name': 'Demo'},
+        'expenses': [{key: value for key, value in row.items() if value is not None}],
+    }), encoding='utf-8')
+    output = tmp_path / 'pack'
+    with pytest.raises(ValueError, match=error):
+        create_pack(manifest, output, tmp_path / TEMPLATE_NAME)
+    assert not output.exists()
     assert not list(tmp_path.glob('.invoice-pack-*'))

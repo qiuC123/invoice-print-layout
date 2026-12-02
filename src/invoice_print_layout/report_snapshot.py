@@ -96,7 +96,7 @@ def snapshot(items: list[dict[str, Any]]) -> dict[str, Any]:
         buckets[row].setdefault(key, []).append({'id': item['id'], 'name': name,
                                                'amount_cents': item['amount_cents']})
     by_id = {item['id']: item for item in items}
-    pack_groups: dict[tuple[str, str], dict[int, list[str]]] = {}
+    pack_groups: dict[str, dict[int, list[str]]] = {}
     ordered_items: list[dict[str, Any]] = []
     rows: list[dict[str, Any]] = []
     material_groups: list[dict[str, Any]] = []

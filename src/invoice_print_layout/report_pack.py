@@ -10,7 +10,6 @@ import shutil
 from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any
-from unicodedata import normalize
 
 import pymupdf
 
@@ -20,28 +19,9 @@ from invoice_print_layout.layout import A4_HEIGHT, A4_WIDTH
 from invoice_print_layout.reimbursement import selected_attachments
 from invoice_print_layout.report_excel import TEMPLATE_NAME
 from invoice_print_layout.report_print_preview import create_report_print_preview
-from invoice_print_layout.report_types import infer_report_choice
 from invoice_print_layout.workbench import CATEGORIES, ROLES, evaluate
 
-_RULES = json.loads(Path(__file__).with_name('pack_material_rules.json').read_bytes())
-_CATEGORIES: dict[str, dict[str, Any]] = {
-    name: rule for rule in _RULES['categories'] for name in [rule['name'], *rule.get('aliases', [])]
-}
-_PATTERNS: list[tuple[re.Pattern[str], dict[str, Any]]] = [
-    (re.compile(rule['match'], re.IGNORECASE), rule) for rule in _RULES['categories'] if rule.get('match')
-]
 _PAYMENT_GAPS = {'付款截图', '支付截图', '微信／支付宝扣费记录', '支付凭证'}
-
-
-def _expense_rule(category: str, item: dict[str, Any]) -> dict[str, Any]:
-    if category == '其他':
-        texts = [normalize('NFKC', item[field].strip()) for field in ('title', 'merchant', 'project_name', 'display_name')]
-        for pattern, rule in _PATTERNS:
-            if any(pattern.search(text) for text in texts):
-                return rule
-    if category == '外卖' and infer_report_choice({**item, 'category': category})['report_section'] == 'dining':
-        return _CATEGORIES['餐饮']
-    return _CATEGORIES[category]
 
 
 def _record(value: Any, label: str) -> dict[str, Any]:
@@ -90,10 +70,16 @@ class ManifestSource:
             if key.casefold() in file_keys or reference in self.references.values():
                 raise ValueError(f'清单中的费用编号重复：{key}')
             file_keys.add(key.casefold())
+            if 'rule_category' not in row or 'requires_payment' not in row:
+                raise ValueError(f'费用 {key} 缺少规则类别或付款要求，请用新版出包清单生成器重做清单')
+            rule_category = _text(row, 'rule_category', required=True)
+            required_payment = row['requires_payment']
+            if type(required_payment) is not bool:
+                raise ValueError(f'费用 {key} 的 requires_payment 须为布尔值')
             cents = row.get('amount_cents')
             category = _text(row, 'category')
             basis = _text(row, 'material_basis') or 'standard'
-            if (type(cents) is not int or not 0 <= cents <= 99_999_999_900 or category not in _CATEGORIES or
+            if (type(cents) is not int or not 0 <= cents <= 99_999_999_900 or category not in CATEGORIES or
                     basis not in {'standard', 'invoice_payment', 'payment_only'}):
                 raise ValueError(f'费用 {key} 的金额、类别或凭证方式无效')
             fields = ('expense_date', 'merchant', 'display_name', 'report_section', 'report_group',
@@ -125,12 +111,6 @@ class ManifestSource:
             if not isinstance(identifiers, list) or any(not isinstance(value, dict) for value in identifiers):
                 raise ValueError(f'费用 {key} 的交易编号列表无效')
             item['title'] = _text(row, 'title', required=True)
-            rule = _expense_rule(category, item)
-            kind = rule['name']
-            category = '酒店' if kind == '住宿' else kind if kind in CATEGORIES else '其他'
-            if basis == 'standard' and not legacy:
-                basis = {'通行费': 'payment_only', '办证费': 'invoice_payment', '一般': 'invoice_payment'}.get(kind, basis)
-            required_payment = ['支付截图'] in (rule['requires'] or []) or basis in {'invoice_payment', 'payment_only'}
             item.update(id=key, version=hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest(),
                         category=category, project_id=project_id,
                         project=_text(row, 'project') or project_name, amount_cents=cents,
@@ -138,10 +118,13 @@ class ManifestSource:
                         reimbursement_person_id=item['reimbursement_person_label'],
                         attachments=views, material_match={'support_attachment_ids': supports},
                         transaction_identifiers=identifiers, pack_position=position, pack_payment=required_payment,
-                        pack_group=(kind, item['project_name'] or item['report_group'] if kind == '其他' else ''))
+                        pack_group=rule_category)
             roles = {record['role'] for record in records.values()}
             result = evaluate('快递' if invoice_waybill_required(item) else category, roles,
                               legacy=legacy, material_basis=basis)
+            if basis == 'standard' and not required_payment:
+                result['missing'] = [part for part in result['missing'] if part not in _PAYMENT_GAPS]
+                result['complete'] = not result['missing']
             item.update(result, missing_acknowledged=bool(acknowledged), layout='')
             payment_missing = required_payment and (
                 'payment' not in roles or item['complete'] and not acknowledged and

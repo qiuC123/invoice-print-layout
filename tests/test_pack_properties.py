@@ -1,7 +1,6 @@
 from itertools import groupby
 import hashlib
 import json
-import os
 from pathlib import Path
 from random import Random
 import re
@@ -16,24 +15,9 @@ from invoice_print_layout import report_excel
 from invoice_print_layout.report_pack import create_pack
 
 
-RULES = Path(__file__).parents[1] / 'src/invoice_print_layout/pack_material_rules.json'
 NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 SUMMARY = '活动运营费用统计表'
 MISSING = '缺付款截图'
-
-
-def payment_rule(rule):
-    return ['支付截图'] in (rule['requires'] or [])
-
-
-def test_pack_rules_match_available_upstream():
-    upstream = os.environ.get('REIMBURSE_RULES_ROOT')
-    roots = [Path(upstream)] if upstream else [
-        RULES.parents[3] / repo for repo in ('personal-agent', 'personal-agent-autoloop')]
-    for root in roots:
-        source = root / 'config/reimburse-materials.json'
-        if upstream or source.is_file():
-            assert json.loads(RULES.read_bytes()) == json.loads(source.read_bytes()), source
 
 
 @pytest.fixture
@@ -86,7 +70,7 @@ def package(tmp_path, monkeypatch):
     return run
 
 
-def fee(path, key, category, roles, *, pages=1, **fields):
+def fee(path, key, category, roles, *, requires_payment, rule_category=None, pages=1, **fields):
     attachments = []
     for number, role in enumerate(roles):
         name = f'{key}-{number}'
@@ -99,6 +83,7 @@ def fee(path, key, category, roles, *, pages=1, **fields):
         attachments.append({'id': name, 'role': role, 'path': original.name,
                             'sha256': hashlib.sha256(original.read_bytes()).hexdigest()})
     return {'id': key, 'category': category, 'title': key, 'amount_cents': 0,
+            'rule_category': rule_category or category, 'requires_payment': requires_payment,
             'attachments': attachments, **fields}
 
 
@@ -131,23 +116,26 @@ def check_front(output, payload):
 
 
 def test_missing_payment_cannot_publish_silently(tmp_path, package):
-    meal = fee(tmp_path, 'meal', '餐饮', ['invoice', 'order'])
+    meal = fee(tmp_path, 'meal', '餐饮', ['invoice', 'order'], requires_payment=True)
     with pytest.raises(ValueError, match=MISSING):
         package([meal], source='expense-ledger')
     assert not (tmp_path / 'pack-0').exists()
     meal['acknowledged_missing'] = ['微信／支付宝扣费记录']
-    output, receipt, _ = package([meal])
+    output, receipt, payload = package([meal])
+    assert payload['items'][0]['pack_missing_payment']
+    assert payload['items'][0]['missing'] == ['付款截图']
     with pymupdf.open(output / 'report.pdf') as pdf:
         check_payment('\n'.join(page.get_text() for page in pdf), receipt['ordered_source_ids'], {'meal': False})
 
 
 def test_same_kind_across_template_rows_is_contiguous(tmp_path, package):
-    rows = [fee(tmp_path, f'F{i}', category, ['payment'], material_basis='payment_only', **fields)
+    rows = [fee(tmp_path, f'F{i}', category, ['payment'], requires_payment=True,
+                material_basis='payment_only', **fields)
             for i, (category, fields) in enumerate([
-                ('其他', {'title': '办证费', 'report_section': 'venue'}),
+                ('其他', {'title': '合成甲', 'report_section': 'venue', 'rule_category': '办证费'}),
                 ('餐饮', {'title': '咖啡'}),
-                ('其他', {'title': '办证单号', 'report_section': 'other'}),
-                ('外卖', {'title': '咖啡'}),
+                ('其他', {'title': '合成乙', 'report_section': 'other', 'rule_category': '办证费'}),
+                ('餐饮', {'title': '咖啡', 'report_section': 'takeout'}),
                 ('外卖', {'title': '外卖', 'merchant': '合成餐厅'}),
             ])]
     output, receipt, payload = package(rows)
@@ -160,8 +148,25 @@ def test_same_kind_across_template_rows_is_contiguous(tmp_path, package):
             assert f"PAYMENT {item['id']} P0" in pdf[int(item['pages']) - 1].get_text()
 
 
+def test_standard_print_can_omit_payment_when_manifest_allows_it(tmp_path, package):
+    printing = fee(tmp_path, 'printing', '打印', ['invoice'], requires_payment=False)
+    output, _, payload = package([printing], source='expense-ledger')
+    assert not payload['items'][0]['pack_missing_payment']
+    with pymupdf.open(output / 'report.pdf') as pdf:
+        assert 'INVOICE printing P0' in pdf[1].get_text()
+
+
+def test_legacy_pack_keeps_required_payment(tmp_path, package):
+    legacy = fee(tmp_path, 'legacy', '其他', ['package', 'payment'], requires_payment=True, legacy=True)
+    output, receipt, _ = package([legacy])
+    with pymupdf.open(output / 'report.pdf') as pdf:
+        text = '\n'.join(page.get_text() for page in pdf)
+        assert 'PACKAGE legacy P0' in text
+        check_payment(text, receipt['ordered_source_ids'], {'legacy': True})
+
+
 def test_front_has_no_unused_template_rows(tmp_path, package):
-    rail = fee(tmp_path, 'rail', '高铁', ['invoice'])
+    rail = fee(tmp_path, 'rail', '高铁', ['invoice'], requires_payment=False)
     output, _, payload = package([rail])
     check_front(output, payload)
 
@@ -169,26 +174,23 @@ def test_front_has_no_unused_template_rows(tmp_path, package):
 @pytest.mark.parametrize('seed', [112, 1701, 20261201])
 def test_generated_packages_keep_proofs_groups_and_a_compact_front(seed, tmp_path, package):
     random = Random(seed)
-    rules = json.loads(RULES.read_bytes())['categories']
+    categories = ['高铁', '其他', '餐饮', '其他', '材料采购', '酒店', '打印', '外卖', '打车', '快递']
+    payment_flags = [False, True, True, False, False, True, True, False, False, False]
     for case in range(100):
         groups, required = {}, {}
         rows = []
         count = (200 if seed == 112 else 26) if case == 99 else random.randint(1, 12)
         for index in range(count):
-            rule = rules[(case + index) % len(rules)] if case < len(rules) else random.choice(rules)
-            kind = rule['name']
-            category = random.choice([kind, *rule.get('aliases', [])])
+            sample = (case + index) % len(categories) if case < len(categories) else random.randrange(len(categories))
+            category, needs_payment = categories[sample], payment_flags[sample]
+            kind = f'合成规则类别{sample}'
             fields = {'amount_cents': random.choice([0, 1, 1250, 16356]), 'expense_date': ''}
-            needs_payment = payment_rule(rule)
             can_supply = random.choice([True, False])
-            if kind == '其他':
-                fields.update(project_type='other', project_name=random.choice(['样例甲', '样例乙']))
-            if kind == '办证费' and random.choice([True, False]):
-                category = '其他'
-                fields.update(title='办证单号', report_section=random.choice(['venue', 'other']))
-            if kind == '餐饮' and random.choice([True, False]):
-                category = '外卖'
-                fields.update(title='咖啡')
+            if category == '其他':
+                if random.choice([True, False]):
+                    fields['report_section'] = 'venue'
+                else:
+                    fields.update(project_type='other', project_name=random.choice(['样例甲', '样例乙']))
             if needs_payment:
                 roles = random.sample(['invoice', 'receipt', 'order', 'purchase'], k=random.randrange(3))
                 if can_supply:
@@ -197,16 +199,16 @@ def test_generated_packages_keep_proofs_groups_and_a_compact_front(seed, tmp_pat
                         fields['material_basis'] = 'payment_only'
                     else:
                         # Preserve complete standard meals, which previously hid a received payment.
-                        if kind == '餐饮' and index % 2 == 0:
+                        if category == '餐饮' and index % 2 == 0:
                             roles = ['invoice', 'order', 'payment']
                         else:
                             roles = ['receipt', 'payment']
                             fields['material_basis'] = 'invoice_payment'
                 else:
                     fields['acknowledged_missing'] = random.choice([['付款截图'], ['发票'], ['支付截图']])
-            elif kind == '高铁':
+            elif category == '高铁':
                 roles = ['invoice']
-            elif kind == '材料采购':
+            elif category == '材料采购':
                 roles = ['purchase', 'invoice']
             else:
                 # Missing companion originals exercise replay without making
@@ -214,8 +216,9 @@ def test_generated_packages_keep_proofs_groups_and_a_compact_front(seed, tmp_pat
                 roles = random.choice([[], ['invoice'], ['other', 'invoice']])
                 fields['acknowledged_missing'] = ['材料待补']
             key = f'C{case}F{index}X'
-            rows.append(fee(tmp_path, key, category, roles, pages=random.randint(1, 3), **fields))
-            groups[key] = (kind, fields.get('project_name', ''))
+            rows.append(fee(tmp_path, key, category, roles, rule_category=kind, requires_payment=needs_payment,
+                            pages=random.randint(1, 3), **fields))
+            groups[key] = kind
             if needs_payment:
                 required[key] = can_supply
         random.shuffle(rows)
@@ -225,6 +228,8 @@ def test_generated_packages_keep_proofs_groups_and_a_compact_front(seed, tmp_pat
         assert receipt['total_cents'] == sum(row['amount_cents'] for row in rows)
         check_grouping(order, groups)
         assert [item['id'] for item in payload['items']] == order
+        assert {item['id'] for item in payload['items'] if item['pack_missing_payment']} == {
+            key for key, present in required.items() if not present}
         for row in payload['snapshot']['rows']:
             for entry in row['items']:
                 assert order[entry['detail_row'] - 2] == entry['id']

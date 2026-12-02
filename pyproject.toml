@@ -63,4 +63,4 @@ module = [
 disallow_untyped_calls = false
 
 [tool.setuptools.package-data]
-invoice_print_layout = ["web/*.html", "web/*.css", "web/*.js", "web/*.svg", "*.mjs", "*.ps1", "pack_material_rules.json"]
+invoice_print_layout = ["web/*.html", "web/*.css", "web/*.js", "web/*.svg", "*.mjs", "*.ps1"]
