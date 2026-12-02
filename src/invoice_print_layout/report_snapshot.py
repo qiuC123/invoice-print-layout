@@ -52,6 +52,9 @@ def _report_group(item: dict[str, Any], section: str, name: str) -> str:
 def snapshot(items: list[dict[str, Any]]) -> dict[str, Any]:
     from invoice_print_layout.reimbursement_people import allocation_items, person_allocation
     items = allocation_items(items)
+    is_pack = bool(items and 'pack_position' in items[0])
+    if is_pack:
+        items.sort(key=lambda item: item['pack_position'])
     buckets: dict[int, dict[tuple[str, str, str], list[dict[str, Any]]]] = defaultdict(dict)
     grouped: dict[tuple[str, str, str], int] = {}
     reserved = {_fixed_row(item, _section(item)) for item in items if _section(item) not in DYNAMIC_SECTIONS}
@@ -93,6 +96,7 @@ def snapshot(items: list[dict[str, Any]]) -> dict[str, Any]:
         buckets[row].setdefault(key, []).append({'id': item['id'], 'name': name,
                                                'amount_cents': item['amount_cents']})
     by_id = {item['id']: item for item in items}
+    pack_groups: dict[tuple[str, str], dict[int, list[str]]] = {}
     ordered_items: list[dict[str, Any]] = []
     rows: list[dict[str, Any]] = []
     material_groups: list[dict[str, Any]] = []
@@ -101,13 +105,23 @@ def snapshot(items: list[dict[str, Any]]) -> dict[str, Any]:
         for group_entries in groups.values():
             material_groups.append({'row': row, 'item_ids': [entry['id'] for entry in group_entries]})
             for entry in group_entries:
-                entry['detail_row'] = len(ordered_items) + 2
-                ordered_items.append(by_id[entry['id']])
+                item = by_id[entry['id']]
+                if is_pack:
+                    pack_groups.setdefault(item['pack_group'], {}).setdefault(len(material_groups) - 1, []).append(item['id'])
+                ordered_items.append(item)
                 entries.append(entry)
         rows.append({'row': row, 'items': entries,
                      'name': '、'.join(dict.fromkeys(entry['name'] for entry in entries)),
                      'amount_cents': sum(entry['amount_cents'] for entry in entries)})
+    if is_pack:
+        material_groups = [{'row': material_groups[index]['row'], 'item_ids': ids}
+                           for subgroup in pack_groups.values() for index, ids in subgroup.items()]
+        ordered_items = [by_id[key] for group in material_groups for key in group['item_ids']]
     items = ordered_items
+    detail_rows = {item['id']: index for index, item in enumerate(items, 2)}
+    for report_row in rows:
+        for entry in report_row['items']:
+            entry['detail_row'] = detail_rows[entry['id']]
     allocation = person_allocation(items)
     for person in allocation['rows']:
         person['items'] = [{'id': item['id'], 'title': item['title'], 'display_name': display_name(item),

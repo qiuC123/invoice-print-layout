@@ -73,7 +73,8 @@ def selected_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
         packages = [a for a in item['attachments'] if a['role'] == 'package' and a['available']]
         if len(packages) != 1:
             raise ValueError('历史打印包缺失或不唯一')
-        return packages
+        return packages + [a for a in item['attachments']
+                           if item.get('pack_payment') and a['role'] == 'payment' and a['available']]
     # Hotel payments already bound to this fee are supporting originals, not
     # additional charges. Preserve them alongside the invoice when printing.
     required = {'酒店': {'invoice', 'payment'}, '高铁': {'invoice'}, '打车': {'trip', 'invoice'},
@@ -81,7 +82,10 @@ def selected_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
                 '餐饮': {'invoice', 'order', 'purchase'},
                 '打印': {'invoice', 'receipt', 'purchase', 'payment'},
                 '材料采购': {'purchase', 'payment' if item['alternative'] else 'invoice'}}
-    return sorted((a for a in item['attachments'] if a['role'] in required[item['category']] and a['available']),
+    roles = required[item['category']]
+    if item.get('pack_payment') and item['category'] == '餐饮':
+        roles.add('payment')
+    return sorted((a for a in item['attachments'] if a['role'] in roles and a['available']),
                   key=lambda a: (a['role'] in {'invoice', 'payment'}, a['name']))
 
 
@@ -135,6 +139,9 @@ def compose_matter(store: ReportSource, item: dict[str, Any], folder: Path) -> t
     attachments = selected_attachments(item)
     paths = [(a['role'], store.attachment_path(a['id'])[0]) for a in attachments]
     if item.get('legacy'):
+        if len(paths) > 1:
+            _full_pages([path for _, path in paths], destination)
+            return destination, '保留历史拼版并附付款截图'
         return paths[0][1], '保留原助手历史拼版'
     grouped = {role: [p for r, p in paths if r == role] for role, _ in paths}
     amount = Decimal(item['amount'])

@@ -20,16 +20,19 @@ def test_pack_matches_workbench_preview_and_publishes_a_receipt(tmp_path: Path,
     item = store.create({'title': 'Fixture', 'category': '酒店', 'amount': '12.34', 'expense_date': '2026-11-11'})
     original = _pdf('SYNTHETIC HOTEL INVOICE')
     item = store.add_attachment(item['id'], 'hotel.pdf', original, 'invoice')
-    attachment = item['attachments'][0]
     (tmp_path / 'hotel.pdf').write_bytes(original)
+    payment = _pdf('SYNTHETIC HOTEL PAYMENT')
+    item = store.add_attachment(item['id'], 'paid.pdf', payment, 'payment')
+    (tmp_path / 'paid.pdf').write_bytes(payment)
     template = store.root / TEMPLATE_NAME
     template.write_bytes(b'mock template')
     manifest = tmp_path / 'manifest.json'
     manifest.write_text(json.dumps({
         'version': 1, 'source': 'fixture', 'project': {'name': item['project'], 'id': 'fixture'},
         'expenses': [{**item, 'source_id': 'fixture:source', 'reimbursement_person_label': '群昵称',
-                      'attachments': [{**attachment, 'path': 'hotel.pdf',
-                                       'sha256': hashlib.sha256(original).hexdigest()}]}],
+                      'attachments': [{**attachment, 'path': attachment['name'],
+                                       'sha256': hashlib.sha256((tmp_path / attachment['name']).read_bytes()).hexdigest()}
+                                      for attachment in item['attachments']]}],
     }), encoding='utf-8')
     captured: list[dict[str, object]] = []
     monkeypatch.setattr(report_print_preview, 'create_excel', fake_excel(captured))
@@ -42,7 +45,7 @@ def test_pack_matches_workbench_preview_and_publishes_a_receipt(tmp_path: Path,
     receipt = json.loads((out / 'receipt.json').read_text(encoding='utf-8'))
     assert json.loads(command.stdout) == receipt
     assert receipt['ordered_source_ids'] == ['fixture:source']
-    assert (receipt['page_count'], receipt['total_cents']) == (2, 1234)
+    assert (receipt['page_count'], receipt['total_cents']) == (3, 1234)
     assert captured[-1]['reimbursement_person_label'] == '群昵称'
     assert sorted(file.name for file in out.iterdir()) == ['receipt.json', 'report.pdf', 'report.xlsx']
     for name, digest in receipt['artifacts'].items():
