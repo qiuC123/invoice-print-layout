@@ -21,7 +21,7 @@ detail.getRange('A1:M1').values=[headers];
 const literal=v=>typeof v==='string'&&v.startsWith('=')?"'"+v:v;
 // Identifiers are text, never floating-point numbers (orders exceed Excel's 15 digits).
 for(const col of ['B','K','L','M'])detail.getRange(`${col}2:${col}${data.items.length+1}`).setNumberFormat('@');
-const proofLabel=x=>x.missing_acknowledged?`${x.pages==='无材料'?'无材料；':''}人工核对完成；已确认仍缺：${x.missing.join('、')}`:x.material_basis==='invoice_payment'?'发票／收据＋付款截图':x.material_basis==='payment_only'?'仅支付凭证（已确认）':x.alternative?'扣费记录替代发票':'发票';
+const proofLabel=x=>x.missing_acknowledged?`${x.pages==='无材料'?'无材料；':''}人工核对完成；${x.pack_missing_payment?'缺':'已确认仍缺：'}${x.missing.join('、')}`:x.material_basis==='invoice_payment'?'发票／收据＋付款截图':x.material_basis==='payment_only'?'仅支付凭证（已确认）':x.alternative?'扣费记录替代发票':'发票';
 const rows=data.items.map((x,i)=>[i+1,x.id,x.project,x.expense_date?new Date(x.expense_date+'T00:00:00Z'):null,x.category,x.title,x.merchant,x.amount_cents/100,proofLabel(x),data.payment_label,x.pages,x.order_number,x.reimbursement_person_id?(x.reimbursement_person_label||'未指定'):'未指定'].map(literal));
 detail.getRange(`A2:M${rows.length+1}`).values=rows;
 for(const col of ['B','K','L','M'])detail.getRange(`${col}2:${col}${data.items.length+1}`).setNumberFormat('@');

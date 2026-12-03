@@ -90,7 +90,8 @@ def create_excel(template: Path, items: list[dict[str, Any]], options: dict[str,
             raise ValueError('Excel制作失败：' + result.stderr[-1500:])
         if not output.is_file():
             raise ValueError('Excel未生成')
-        _set_print_layout(output, len(items))
+        occupied_rows = {row['row'] for row in report['rows']} if items and 'pack_position' in items[0] else None
+        _set_print_layout(output, len(items), occupied_rows)
         if summary_pdf is not None:
             _export_summary_pdf(source)
             _fit_summary_pdf(summary_pdf, report['total_cents'])
@@ -137,7 +138,7 @@ def _fit_summary_pdf(path: Path, total_cents: int) -> None:
         replacement.unlink(missing_ok=True)
 
 
-def _set_print_layout(output: Path, count: int) -> None:
+def _set_print_layout(output: Path, count: int, occupied_rows: set[int] | None = None) -> None:
     """Fill print metadata omitted by artifact-tool; cell authoring stays in artifact-tool."""
     namespace = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
     ns = {'s': namespace}
@@ -165,6 +166,11 @@ def _set_print_layout(output: Path, count: int) -> None:
                     ET.SubElement(props, tag('pageSetUpPr'), {'fitToPage': '1'})
                     root.insert(0, props)
                     main = entry.filename.endswith('sheet1.xml')
+                    if main and occupied_rows is not None:
+                        for row in root.findall('s:sheetData/s:row', ns):
+                            number = int(row.attrib['r'])
+                            if 8 <= number <= 34:
+                                row.set('hidden', '0' if number in occupied_rows else '1')
                     ET.SubElement(root, tag('pageSetup'), {'paperSize': '9', 'orientation': 'portrait' if main else 'landscape',
                                                          'fitToWidth': '1', 'fitToHeight': '1' if main else '0'})
                     payload = ET.tostring(root, encoding='utf-8', xml_declaration=True)

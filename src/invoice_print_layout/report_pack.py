@@ -11,11 +11,17 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any
 
+import pymupdf
+
 from invoice_print_layout.courier_proofs import invoice_waybill_required
 from invoice_print_layout.documents import sha256_file
+from invoice_print_layout.layout import A4_HEIGHT, A4_WIDTH
+from invoice_print_layout.reimbursement import selected_attachments
 from invoice_print_layout.report_excel import TEMPLATE_NAME
 from invoice_print_layout.report_print_preview import create_report_print_preview
 from invoice_print_layout.workbench import CATEGORIES, ROLES, evaluate
+
+_PAYMENT_GAPS = {'付款截图', '支付截图', '微信／支付宝扣费记录', '支付凭证'}
 
 
 def _record(value: Any, label: str) -> dict[str, Any]:
@@ -57,13 +63,19 @@ class ManifestSource:
         originals = root / 'originals'
         originals.mkdir()
         file_keys: set[str] = set()
-        for raw in rows:
+        for position, raw in enumerate(rows):
             row = _record(raw, '费用')
             key = _id(row)
             reference = _text(row, 'source_id') or key
             if key.casefold() in file_keys or reference in self.references.values():
                 raise ValueError(f'清单中的费用编号重复：{key}')
             file_keys.add(key.casefold())
+            if 'rule_category' not in row or 'requires_payment' not in row:
+                raise ValueError(f'费用 {key} 缺少规则类别或付款要求，请用新版出包清单生成器重做清单')
+            rule_category = _text(row, 'rule_category', required=True)
+            required_payment = row['requires_payment']
+            if type(required_payment) is not bool:
+                raise ValueError(f'费用 {key} 的 requires_payment 须为布尔值')
             cents = row.get('amount_cents')
             category = _text(row, 'category')
             basis = _text(row, 'material_basis') or 'standard'
@@ -98,20 +110,34 @@ class ManifestSource:
             identifiers = row.get('transaction_identifiers', [])
             if not isinstance(identifiers, list) or any(not isinstance(value, dict) for value in identifiers):
                 raise ValueError(f'费用 {key} 的交易编号列表无效')
+            item['title'] = _text(row, 'title', required=True)
             item.update(id=key, version=hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest(),
-                        title=_text(row, 'title', required=True), category=category, project_id=project_id,
+                        category=category, project_id=project_id,
                         project=_text(row, 'project') or project_name, amount_cents=cents,
                         amount=f'{cents / 100:.2f}', material_basis=basis, legacy=legacy, stage='draft',
                         reimbursement_person_id=item['reimbursement_person_label'],
                         attachments=views, material_match={'support_attachment_ids': supports},
-                        transaction_identifiers=identifiers)
-            result = evaluate('快递' if invoice_waybill_required(item) else category,
-                              {record['role'] for record in records.values()}, legacy=legacy, material_basis=basis)
+                        transaction_identifiers=identifiers, pack_position=position, pack_payment=required_payment,
+                        pack_group=rule_category)
+            roles = {record['role'] for record in records.values()}
+            result = evaluate('快递' if invoice_waybill_required(item) else category, roles,
+                              legacy=legacy, material_basis=basis)
+            if basis == 'standard' and not required_payment:
+                result['missing'] = [part for part in result['missing'] if part not in _PAYMENT_GAPS]
+                result['complete'] = not result['missing']
+            item.update(result, missing_acknowledged=bool(acknowledged), layout='')
+            payment_missing = required_payment and (
+                'payment' not in roles or item['complete'] and not acknowledged and
+                not any(material['role'] == 'payment' for material in selected_attachments(item)))
+            if payment_missing:
+                if not acknowledged:
+                    raise ValueError(f'费用 {key} 缺付款截图')
+                acknowledged = ['付款截图', *(part for part in acknowledged if part not in _PAYMENT_GAPS)]
             if not result['complete'] and not acknowledged:
                 raise ValueError(f'费用 {key} 缺少：' + '、'.join(result['missing']))
-            item.update(result, missing_acknowledged=bool(acknowledged), layout='')
             if acknowledged:
                 item.update(complete=False, missing=acknowledged)
+            item['pack_missing_payment'] = payment_missing
             self.items[key] = item
             self.references[key] = reference
 
@@ -146,6 +172,20 @@ class ManifestSource:
         return self.records[item_id]
 
 
+def _append_missing_payment(pdf: Path, source: ManifestSource, ordered: list[str]) -> int:
+    missing = [number for number, key in enumerate(ordered, 1) if source.items[key]['pack_missing_payment']]
+    if not missing:
+        return 0
+    with pymupdf.open(pdf) as document:  # type: ignore[no-untyped-call]
+        for start in range(0, len(missing), 40):
+            page = document.new_page(width=A4_WIDTH, height=A4_HEIGHT)
+            page.insert_text((36, 40), '报销包缺件记录（序号对应报销明细）', fontname='china-s', fontsize=14)
+            for line, number in enumerate(missing[start:start + 40]):
+                page.insert_text((36, 68 + 18 * line), f'第{number}笔：缺付款截图', fontname='china-s')
+        document.saveIncr()
+    return (len(missing) + 39) // 40
+
+
 def create_pack(manifest_path: Path, output: Path, template: Path) -> dict[str, Any]:
     started = perf_counter()
     if output.exists() or output.is_symlink():
@@ -163,6 +203,8 @@ def create_pack(manifest_path: Path, output: Path, template: Path) -> dict[str, 
         exports = root / '导出'
         staged = root / 'package'
         staged.mkdir()
+        ordered = result['ordered_item_ids']
+        extra_pages = _append_missing_payment(exports / result['pdf'], source, ordered)
         artifacts = {}
         for kind in ('pdf', 'xlsx'):
             original = exports / result[kind]
@@ -172,8 +214,8 @@ def create_pack(manifest_path: Path, output: Path, template: Path) -> dict[str, 
         receipt = {'version': 1, 'source': manifest['source'], 'project': manifest['project'],
                    'manifest_sha256': hashlib.sha256(payload).hexdigest(),
                    'template_sha256': sha256_file(staged_template), 'artifacts': artifacts,
-                   'page_count': result['page_count'], 'total_cents': result['total_cents'],
-                   'ordered_source_ids': [source.references[key] for key in result['ordered_item_ids']],
+                   'page_count': result['page_count'] + extra_pages, 'total_cents': result['total_cents'],
+                   'ordered_source_ids': [source.references[key] for key in ordered],
                    'elapsed_seconds': round(perf_counter() - started, 3)}
         (staged / 'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         if output.exists() or output.is_symlink():
