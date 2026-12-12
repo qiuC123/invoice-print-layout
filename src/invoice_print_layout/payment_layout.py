@@ -17,7 +17,8 @@ def shopping_detail_roles(item: dict[str, Any]) -> set[str]:
     if item.get('legacy') or item.get('material_basis') == 'payment_only':
         return set()
     category = item.get('pack_group')
-    if category is None and item.get('material_basis') == 'invoice_payment':
+    if category is None and item.get('material_basis') == 'invoice_payment' and any(
+            attachment['role'] == 'invoice' and attachment['available'] for attachment in item['attachments']):
         category = item.get('category')
     return {'材料采购': {'purchase', 'order', 'receipt'}, '外卖': {'order'}}.get(str(category or ''), set())
 
@@ -41,12 +42,13 @@ def append_shopping_sheet(output: pymupdf.Document, store: ReportSource,
         columns = min(columns, len(pages))
         rows = (len(pages) + columns - 1) // columns
         width = (A4_WIDTH - 12 * (columns + 1)) / columns
-        height = (A4_HEIGHT - 12 * (rows + 1)) / rows
+        gap = min(12, (A4_HEIGHT - 24) / (2 * rows))
+        height = (A4_HEIGHT - 24 - gap * (rows - 1)) / rows
         page = output.new_page(width=A4_WIDTH, height=A4_HEIGHT)
         for index, (source, number) in enumerate(pages):
             row, column = divmod(index, columns)
             left = 12 + column * (width + 12)
-            top = 12 + row * (height + 12)
+            top = 12 + row * (height + gap)
             page.show_pdf_page(pymupdf.Rect(left, top, left + width, top + height), source, number)
 
 
