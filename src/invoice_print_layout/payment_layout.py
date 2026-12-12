@@ -15,6 +15,9 @@ from invoice_print_layout.report_source import ReportSource
 from invoice_print_layout.print_packing import pack_fixed_sizes
 
 
+SHOPPING_DETAILS = {'purchase', 'order', 'receipt'}
+
+
 def shopping_detail_roles(item: dict[str, Any]) -> set[str]:
     if item.get('legacy') or item.get('material_basis') == 'payment_only':
         return set()
@@ -22,7 +25,7 @@ def shopping_detail_roles(item: dict[str, Any]) -> set[str]:
     if category is None and item.get('material_basis') == 'invoice_payment' and any(
             attachment['role'] == 'invoice' and attachment['available'] for attachment in item['attachments']):
         category = item.get('category')
-    return {'材料采购': {'purchase', 'order', 'receipt'}, '外卖': {'order'}}.get(str(category or ''), set())
+    return {'材料采购': SHOPPING_DETAILS, '外卖': {'order'}}.get(str(category or ''), set())
 
 
 def append_shopping_sheet(output: pymupdf.Document, store: ReportSource,
@@ -54,7 +57,7 @@ def append_shopping_sheet(output: pymupdf.Document, store: ReportSource,
             page.show_pdf_page(pymupdf.Rect(left, top, left + width, top + height), source, number)
 
 
-def supplementary_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
+def supplementary_attachments(item: dict[str, Any], *, shopping: bool = False) -> list[dict[str, Any]]:
     """Select only explicitly grouped supporting originals, never optional records."""
     matching = item.get('material_match') or {}
     if not isinstance(matching, dict):
@@ -71,6 +74,9 @@ def supplementary_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
         attachment = attachments.get(key)
         if attachment is None or not attachment['available']:
             raise ValueError('已关联的补充材料原件缺失，请补齐后打印')
+        # Shopping details (including orders recorded as receipts) are handled by the invoice rule.
+        if shopping and attachment['role'] in SHOPPING_DETAILS:
+            continue
         if attachment['role'] in {'invoice', 'receipt', 'payment', 'package'}:
             raise ValueError('补充材料不能替代发票或付款凭证，请检查用途')
         selected.append(attachment)

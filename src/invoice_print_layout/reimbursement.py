@@ -35,25 +35,39 @@ from invoice_print_layout.transaction_evidence import (
 )
 
 
+def _append_full_pages(output: pymupdf.Document, paths: list[Path]) -> None:
+    for path in paths:
+        with pymupdf.open(path) as original:
+            if original.needs_pass:
+                raise ValueError('附件已加密')
+            if original.is_pdf:
+                original.bake(annots=True, widgets=False)
+                source = original
+            else:
+                source = pymupdf.open('pdf', original.convert_to_pdf())
+            try:
+                if not len(source):
+                    raise ValueError('附件没有可读取页面')
+                for page in range(len(source)):
+                    target = output.new_page(width=A4_WIDTH, height=A4_HEIGHT)
+                    target.show_pdf_page(pymupdf.Rect(12, 12, A4_WIDTH-12, A4_HEIGHT-12), source, page)
+            finally:
+                if source is not original:
+                    source.close()
+
+
 def _full_pages(paths: list[Path], destination: Path) -> None:
     with pymupdf.open() as output:
-        for path in paths:
-            with pymupdf.open(path) as original:
-                if original.needs_pass:
-                    raise ValueError('附件已加密')
-                if original.is_pdf:
-                    original.bake(annots=True, widgets=False)
-                    source = original
-                else:
-                    source = pymupdf.open('pdf', original.convert_to_pdf())
-                try:
-                    for page in range(len(source)):
-                        target = output.new_page(width=A4_WIDTH, height=A4_HEIGHT)
-                        target.show_pdf_page(pymupdf.Rect(12, 12, A4_WIDTH-12, A4_HEIGHT-12), source, page)
-                finally:
-                    if source is not original:
-                        source.close()
+        _append_full_pages(output, paths)
         output.save(destination, garbage=4, deflate=True)
+
+
+def _shopping_attachments(item: dict[str, Any], details: set[str]) -> tuple[
+        list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    available = [a for a in item['attachments'] if a['available']]
+    invoices = [a for a in available if a['role'] == 'invoice']
+    proofs = [a for a in available if a['role'] == 'payment' or (not invoices and a['role'] in details)]
+    return invoices, proofs, supplementary_attachments(item, shopping=True)
 
 
 def selected_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
@@ -71,9 +85,8 @@ def selected_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
                       key=lambda a: (a['role'] == 'invoice', a['name']))
     shopping = shopping_detail_roles(item)
     if shopping:
-        available = [a for a in item['attachments'] if a['available']]
-        roles = {'invoice', 'payment'} if any(a['role'] == 'invoice' for a in available) else shopping | {'payment'}
-        return [a for a in available if a['role'] in roles]
+        invoices, proofs, supplements = _shopping_attachments(item, shopping)
+        return invoices + proofs + supplements
     if item.get('material_basis') == 'invoice_payment':
         return sorted((a for a in item['attachments']
                        if a['role'] in {'invoice', 'receipt', 'payment'} and a['available']),
@@ -128,15 +141,19 @@ def compose_matter(store: ReportSource, item: dict[str, Any], folder: Path) -> t
         # module's existing import of this final compositor.
         from invoice_print_layout.expense_print_preview import _compose_partial
         return _compose_partial(store, item, folder)
-    if shopping_detail_roles(item) and not invoice_trip_required(item) and not invoice_waybill_required(item):
-        attachments = selected_attachments(item)
-        invoices = [a for a in attachments if a['role'] == 'invoice']
+    shopping = shopping_detail_roles(item)
+    if shopping and not invoice_trip_required(item) and not invoice_waybill_required(item):
+        invoices, proofs, supplements = _shopping_attachments(item, shopping)
+        note = '同笔发票合一页，支付截图另页' if invoices else '购买明细与支付截图同页'
         with pymupdf.open() as output:
             if invoices:
                 append_shopping_sheet(output, store, invoices, columns=1)
-            append_shopping_sheet(output, store, [a for a in attachments if a['role'] != 'invoice'], columns=2)
+            append_shopping_sheet(output, store, proofs, columns=2)
+            if supplements:
+                _append_full_pages(output, [store.attachment_path(a['id'])[0] for a in supplements])
+                note += '；已关联补充材料完整原件逐页A4，不另计费用'
             output.save(destination, garbage=4, deflate=True)
-        return destination, '同笔发票合一页，支付截图另页' if invoices else '购买明细与支付截图同页'
+        return destination, note
     if (item.get('material_basis') == 'invoice_payment' and not invoice_trip_required(item)
             and not invoice_waybill_required(item)):
         with pymupdf.open() as output:
