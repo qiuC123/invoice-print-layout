@@ -128,6 +128,24 @@ def test_missing_payment_cannot_publish_silently(tmp_path, package):
         check_payment('\n'.join(page.get_text() for page in pdf), receipt['ordered_source_ids'], {'meal': False})
 
 
+@pytest.mark.parametrize(('category', 'detail'), [('材料采购', 'purchase'), ('外卖', 'order')])
+def test_shopping_prefers_invoices_and_groups_proofs_by_payment(tmp_path, package, category, detail):
+    invoiced = fee(tmp_path, 'billed', category, ['invoice', 'invoice', detail, 'payment'],
+                   requires_payment=True, material_basis='invoice_payment',
+                   support_attachment_ids=['billed-2'])
+    no_invoice = fee(tmp_path, 'no-bill', category, [detail, 'payment'], requires_payment=True)
+    output, receipt, payload = package([invoiced, no_invoice])
+    assert receipt['page_count'] == 4
+    assert [item['proof_label'] for item in payload['items']] == ['发票＋付款截图', '购物明细＋付款截图']
+    with pymupdf.open(output / 'report.pdf') as pdf:
+        assert pdf[1].get_text().splitlines() == ['INVOICE billed P0', 'INVOICE billed P0']
+        assert pdf[2].get_text().strip() == 'PAYMENT billed P0'
+        assert set(pdf[3].get_text().splitlines()) == {f'{detail.upper()} no-bill P0', 'PAYMENT no-bill P0'}
+    payment_only = fee(tmp_path, 'needs-detail', category, ['payment'], requires_payment=True)
+    with pytest.raises(ValueError, match='订单记录|购买明细'):
+        package([payment_only], case=1)
+
+
 def test_same_kind_across_template_rows_is_contiguous(tmp_path, package):
     rows = [fee(tmp_path, f'F{i}', category, ['payment'], requires_payment=True,
                 material_basis='payment_only', **fields)

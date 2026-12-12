@@ -16,6 +16,7 @@ import pymupdf
 from invoice_print_layout.courier_proofs import invoice_waybill_required
 from invoice_print_layout.documents import sha256_file
 from invoice_print_layout.layout import A4_HEIGHT, A4_WIDTH
+from invoice_print_layout.payment_layout import shopping_detail_roles
 from invoice_print_layout.reimbursement import selected_attachments
 from invoice_print_layout.report_excel import TEMPLATE_NAME
 from invoice_print_layout.report_print_preview import create_report_print_preview
@@ -120,8 +121,23 @@ class ManifestSource:
                         transaction_identifiers=identifiers, pack_position=position, pack_payment=required_payment,
                         pack_group=rule_category)
             roles = {record['role'] for record in records.values()}
-            result = evaluate('快递' if invoice_waybill_required(item) else category, roles,
-                              legacy=legacy, material_basis=basis)
+            shopping = shopping_detail_roles(item)
+            if shopping and not required_payment:
+                raise ValueError(f'费用 {key} 的购物材料规则须要求付款截图')
+            result: dict[str, Any]
+            if shopping:
+                missing = []
+                if 'invoice' not in roles and not roles.intersection(shopping):
+                    missing.append('订单记录' if rule_category == '外卖' else '购买明细或订单记录或收据')
+                if 'payment' not in roles:
+                    missing.append('付款截图')
+                alternative = 'invoice' not in roles
+                result = {'missing': missing, 'complete': not missing, 'alternative': alternative,
+                          'basis': '发票（无票用购物明细）＋付款截图',
+                          'proof_label': '购物明细＋付款截图' if alternative else '发票＋付款截图'}
+            else:
+                result = evaluate('快递' if invoice_waybill_required(item) else category, roles,
+                                  legacy=legacy, material_basis=basis)
             if basis == 'standard' and not required_payment:
                 result['missing'] = [part for part in result['missing'] if part not in _PAYMENT_GAPS]
                 result['complete'] = not result['missing']
