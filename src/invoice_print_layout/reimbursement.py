@@ -18,7 +18,9 @@ from invoice_print_layout.layout import (A4_WIDTH, A4_HEIGHT, compose_print_pack
     compose_takeout_print_package, required_source_fragments, validate_print_package,
     validate_takeout_print_package)
 from invoice_print_layout.report_excel import create_excel, validate_template, spreadsheet_runtime, TEMPLATE_NAME, PAYMENTS
-from invoice_print_layout.payment_layout import append_invoice_payments, append_payments, supplementary_attachments
+from invoice_print_layout.payment_layout import (
+    append_invoice_payments, append_payments, append_shopping_sheet, shopping_detail_roles, supplementary_attachments,
+)
 from invoice_print_layout.storage import safe_filename_part
 from invoice_print_layout.workbench import ExpenseStore, expense_identifier_keys
 from invoice_print_layout.report_snapshot import material_batches, snapshot
@@ -65,6 +67,11 @@ def selected_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
         return sorted((a for a in item['attachments']
                        if a['role'] in {'detail', 'invoice'} and a['available']),
                       key=lambda a: (a['role'] == 'invoice', a['name']))
+    shopping = shopping_detail_roles(item)
+    if shopping:
+        available = [a for a in item['attachments'] if a['available']]
+        roles = {'invoice', 'payment'} if any(a['role'] == 'invoice' for a in available) else shopping | {'payment'}
+        return [a for a in available if a['role'] in roles]
     if item.get('material_basis') == 'invoice_payment':
         return sorted((a for a in item['attachments']
                        if a['role'] in {'invoice', 'receipt', 'payment'} and a['available']),
@@ -119,6 +126,15 @@ def compose_matter(store: ReportSource, item: dict[str, Any], folder: Path) -> t
         # module's existing import of this final compositor.
         from invoice_print_layout.expense_print_preview import _compose_partial
         return _compose_partial(store, item, folder)
+    if shopping_detail_roles(item) and not invoice_trip_required(item) and not invoice_waybill_required(item):
+        attachments = selected_attachments(item)
+        invoices = [a for a in attachments if a['role'] == 'invoice']
+        with pymupdf.open() as output:
+            if invoices:
+                append_shopping_sheet(output, store, invoices, columns=1)
+            append_shopping_sheet(output, store, [a for a in attachments if a['role'] != 'invoice'], columns=2)
+            output.save(destination, garbage=4, deflate=True)
+        return destination, '同笔发票合一页，支付截图另页' if invoices else '购买明细与支付截图同页'
     if (item.get('material_basis') == 'invoice_payment' and not invoice_trip_required(item)
             and not invoice_waybill_required(item)):
         with pymupdf.open() as output:

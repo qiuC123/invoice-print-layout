@@ -68,7 +68,7 @@ def rendered_pages(path: Path) -> list[dict[str, Any]]:
 
 
 @pytest.mark.parametrize('category,basis,pages', [
-    ('打车', 'standard', 2), ('高铁', 'standard', 2), ('餐饮', 'invoice_payment', 1),
+    ('打车', 'standard', 2), ('高铁', 'standard', 2), ('餐饮', 'invoice_payment', 1), ('外卖', 'invoice_payment', 1),
     ('餐饮', 'payment_only', 5),
 ])
 def test_preview_reuses_real_final_composition_without_template(
