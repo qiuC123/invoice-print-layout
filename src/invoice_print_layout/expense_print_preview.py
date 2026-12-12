@@ -22,7 +22,7 @@ from invoice_print_layout.courier_proofs import invoice_waybill_required
 from invoice_print_layout.missing_materials import acknowledged_missing_note
 
 
-PREVIEW_FORMAT = 'expense-print-preview-v5-payment-six-120dpi'
+PREVIEW_FORMAT = 'expense-print-preview-v6-payment-labels-120dpi'
 
 
 def _preview_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:

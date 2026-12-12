@@ -1,4 +1,3 @@
-from itertools import groupby
 import hashlib
 import json
 from pathlib import Path
@@ -99,9 +98,11 @@ def check_payment(text, ordered, expected):
                 assert marker in compact, key
 
 
-def check_grouping(order, groups):
-    runs = [group for group, _ in groupby(groups[key] for key in order)]
-    assert len(runs) == len(set(runs)), runs
+def check_summary_order(order, payload):
+    rows = payload['snapshot']['rows']
+    assert [row['row'] for row in rows] == sorted(row['row'] for row in rows)
+    assert [entry['id'] for row in rows for entry in row['items']] == order
+    assert [item['id'] for item in payload['items']] == order
 
 
 def check_front(output, payload):
@@ -146,7 +147,7 @@ def test_shopping_prefers_invoices_and_groups_proofs_by_payment(tmp_path, packag
         package([payment_only], case=1)
 
 
-def test_same_kind_across_template_rows_is_contiguous(tmp_path, package):
+def test_material_rule_cannot_pull_proofs_out_of_summary_order(tmp_path, package):
     rows = [fee(tmp_path, f'F{i}', category, ['payment'], requires_payment=True,
                 material_basis='payment_only', **fields)
             for i, (category, fields) in enumerate([
@@ -157,13 +158,53 @@ def test_same_kind_across_template_rows_is_contiguous(tmp_path, package):
                 ('外卖', {'title': '外卖', 'merchant': '合成餐厅'}),
             ])]
     output, receipt, payload = package(rows)
-    groups = {f'F{i}': kind for i, kind in enumerate(('badge', 'dining', 'badge', 'dining', 'takeout'))}
-    check_grouping(receipt['ordered_source_ids'], groups)
-    check_grouping([item['id'] for item in payload['items']], groups)
+    assert receipt['ordered_source_ids'] == ['F0', 'F3', 'F4', 'F1', 'F2']
+    check_summary_order(receipt['ordered_source_ids'], payload)
+    assert [item['pages'] for item in payload['items']] == ['2', '3', '3', '3', '4']
     assert next(item['category'] for item in payload['items'] if item['id'] == 'F4') == '外卖'
     with pymupdf.open(output / 'report.pdf') as pdf:
         for item in payload['items']:
             assert f"PAYMENT {item['id']} P0" in pdf[int(item['pages']) - 1].get_text()
+
+
+def test_payment_labels_follow_summary_rows_share_only_their_subset_and_keep_invoice(tmp_path, package):
+    def paid(key, **fields):
+        return fee(tmp_path, key, '其他', ['payment'], material_basis='payment_only',
+                   requires_payment=True, rule_category='合成规则', **fields)
+
+    materials = [paid(f'm{i}', project_type='materials', project_name=f'辅材{i}',
+                      title=f'工具{i}', amount_cents=i + 1) for i in range(7)]
+    invoice = fee(tmp_path, 'rail', '高铁', ['invoice'], requires_payment=False)
+    original = tmp_path / invoice['attachments'][0]['path']
+    before = original.read_bytes()
+    rows = [paid('last', title='杂项'), materials[0],
+            paid('one', title='外请人员金额(附清单)', merchant='示例工人', amount_cents=123456,
+                 project_type='personnel', project_name='外请人员金额(附清单)'),
+            paid('food', report_section='dining', title='合成餐点'), invoice,
+            paid('two', report_section='external_workers', title='外请人员金额(附清单)',
+                 reimbursement_person_label='费用归属人', amount_cents=1),
+            paid('bus', report_section='bus', title='地铁'), *materials[1:]]
+    output, receipt, payload = package(rows)
+    order = ['rail', 'bus', 'food', 'one', 'two', *[m['id'] for m in materials], 'last']
+    assert receipt['ordered_source_ids'] == order
+    check_summary_order(order, payload)
+    assert [item['pages'] for item in payload['items']] == ['2', '3', '4', '5', '5', *['6'] * 6, '7', '8']
+    with pymupdf.open(output / 'report.pdf') as pdf:
+        assert len(pdf) == receipt['page_count'] == 8
+        assert pdf[1].get_text().strip() == 'INVOICE rail P0' and not pdf[1].get_images()
+        assert '车费 · 地铁 0.00' in pdf[2].get_text() and '生活费 · 合成餐点 0.00' in pdf[3].get_text()
+        assert pdf[4].get_text().splitlines() == ['PAYMENT one P0', 'PAYMENT two P0',
+                                                  '外请人员 · 示例工人 1,234.56', '外请人员 0.01']
+        for i in range(7):
+            page = pdf[5 + i // 6]
+            assert f'PAYMENT m{i} P0' in page.get_text() and f'现场购材料 · 工具{i} 0.0{i + 1}' in page.get_text()
+        assert '其他 · 杂项 0.00' in pdf[7].get_text()
+        fonts = [{ref for ref, ext, _, name, *_ in pdf[i].get_fonts() if ext == 'ttf' and '+' in name}
+                 for i in range(2, 8)]
+        assert len(fonts[0]) == 1 and all(page_fonts == fonts[0] for page_fonts in fonts)
+        embedded = pdf.extract_font(next(iter(fonts[0])))[3]
+        assert 0 < len(embedded) < len(pymupdf.Font('china-s').buffer)
+    assert original.read_bytes() == before
 
 
 def test_standard_print_can_omit_payment_when_manifest_allows_it(tmp_path, package):
@@ -195,7 +236,7 @@ def test_generated_packages_keep_proofs_groups_and_a_compact_front(seed, tmp_pat
     categories = ['高铁', '其他', '餐饮', '其他', '材料采购', '酒店', '打印', '外卖', '打车', '快递']
     payment_flags = [False, True, True, False, False, True, True, False, False, False]
     for case in range(100):
-        groups, required = {}, {}
+        required = {}
         rows = []
         count = (200 if seed == 112 else 26) if case == 99 else random.randint(1, 12)
         for index in range(count):
@@ -236,16 +277,14 @@ def test_generated_packages_keep_proofs_groups_and_a_compact_front(seed, tmp_pat
             key = f'C{case}F{index}X'
             rows.append(fee(tmp_path, key, category, roles, rule_category=kind, requires_payment=needs_payment,
                             pages=random.randint(1, 3), **fields))
-            groups[key] = kind
             if needs_payment:
                 required[key] = can_supply
         random.shuffle(rows)
         output, receipt, payload = package(rows, case=case)
         order = receipt['ordered_source_ids']
-        assert set(order) == set(groups) and len(order) == count, (seed, case)
+        assert set(order) == {row['id'] for row in rows} and len(order) == count, (seed, case)
         assert receipt['total_cents'] == sum(row['amount_cents'] for row in rows)
-        check_grouping(order, groups)
-        assert [item['id'] for item in payload['items']] == order
+        check_summary_order(order, payload)
         assert {item['id'] for item in payload['items'] if item['pack_missing_payment']} == {
             key for key, present in required.items() if not present}
         for row in payload['snapshot']['rows']:
