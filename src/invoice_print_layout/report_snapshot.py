@@ -155,11 +155,12 @@ def material_batches(report: dict[str, Any], store: ReportSource | None = None) 
     pending: list[dict[str, Any]] = []
     key: tuple[str | int, ...] | None = None
     for item in report['items']:
+        project = str(item.get('project_id') or item.get('project') or '')
         current: tuple[str | int, ...] | None = None
         if item.get('material_basis') == 'payment_only' and item.get('complete') and not item.get('missing_acknowledged'):
             current = ('payment', *payment_group(item))
-        elif store is not None and invoice_pairable(store, item):
-            current = ('invoice', item['project_id'], item['category'], groups[item['id']], item.get('pack_group', ''))
+        elif store is not None and project and invoice_pairable(store, item):
+            current = ('invoice', project, item['category'], groups[item['id']], item.get('pack_group', ''))
         if pending and current != key:
             batches.append(pending); pending = []
         if current is None:

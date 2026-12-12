@@ -17,6 +17,7 @@ import pytest
 
 import invoice_print_layout.reimbursement as report
 import invoice_print_layout.workbench as workbench
+import invoice_print_layout.workbench_export as legacy_export
 from invoice_print_layout.expense_print_preview import create_expense_print_preview
 from invoice_print_layout.report_excel import TEMPLATE_NAME, create_excel
 from invoice_print_layout.workbench import ExpenseStore
@@ -350,7 +351,8 @@ def test_read_only_exports_recheck_missing_acknowledgements_before_publishing(
     store, _ = mocked_excel
     item = _acknowledge(store, _expense(store))
     source, _ = store.attachment_path(item['attachments'][0]['id'])
-    compose = report.compose_matter
+    target = report if mode == 'trial-report' else legacy_export
+    compose = target.compose_matter
     expected_after_change: list[dict[str, list[tuple[Any, ...]]]] = []
     def mutate_before_composition(current_store: ExpenseStore, snapshot: dict[str, Any],
                                   folder: Path) -> tuple[Path, str]:
@@ -360,7 +362,7 @@ def test_read_only_exports_recheck_missing_acknowledgements_before_publishing(
             store.update(item['id'], {'title': 'Changed during rendering'})
         expected_after_change.append(_ledger(store))
         return compose(current_store, snapshot, folder)
-    monkeypatch.setattr(report, 'compose_matter', mutate_before_composition)
+    monkeypatch.setattr(target, 'compose_matter', mutate_before_composition)
     generate = (lambda: report.create_report(store, [item['id']], submit=False)) if mode == 'trial-report' else (
         lambda: export_items(store, [item['id']]))
     with pytest.raises(ValueError, match='制作期间.*已变化'):

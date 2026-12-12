@@ -202,6 +202,26 @@ def test_pdf_manifest_and_excel_follow_report_order_without_cross_group_pages(
         assert store.list_items() == before
 
 
+def test_materials_only_takeout_export_keeps_pdf_order_and_invoice_without_relaxing_formal_rules(
+        tmp_path: Path) -> None:
+    store = ExpenseStore(tmp_path / 'workspace')
+    item = store.create({'title': 'Takeout', 'category': '外卖', 'amount': '5.12', 'project': 'A'})
+    for role in ('invoice', 'order'):
+        store.add_attachment(item['id'], role + '.pdf', marked_pdf(role), role)
+    item = store.transition(item['id'], 'verify')
+    payment = stored_expense(store, 'Tools', '材料采购')
+    result = export_items(store, [payment['id'], item['id']])
+    with pymupdf.open(store.root / '导出' / result['pdf']) as pdf:
+        assert len(pdf) == 3
+        assert pdf[0].get_text().splitlines() == ['BEGIN order', 'END order']
+        assert pdf[1].get_text().splitlines() == ['BEGIN invoice', 'END invoice']
+        assert '现场购材料 · Tools 1.23' in pdf[2].get_text()
+    checklist = (store.root / '导出' / result['md']).read_text(encoding='utf-8')
+    assert '| 1-2 |' in checklist and '| 3 |' in checklist
+    with pytest.raises(ValueError, match='完整订单截图'):
+        reimbursement.compose_matter(store, item, tmp_path)
+
+
 def test_excel_detail_rows_and_summary_formulas_follow_template_order(tmp_path: Path) -> None:
     template = os.environ.get('INVOICE_TEST_REPORT_TEMPLATE')
     if not template:

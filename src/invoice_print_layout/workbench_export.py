@@ -5,12 +5,13 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 import tempfile
+from typing import Any
 
 import pymupdf
 
 from invoice_print_layout.layout import A4_WIDTH, A4_HEIGHT
 from invoice_print_layout.workbench import ExpenseStore
-from invoice_print_layout.reimbursement import append_materials, selected_attachments
+from invoice_print_layout.reimbursement import _full_pages, append_materials, compose_matter, selected_attachments
 from invoice_print_layout.report_snapshot import snapshot
 from invoice_print_layout.ride_proofs import invoice_trip_required
 from invoice_print_layout.courier_proofs import invoice_waybill_required
@@ -37,7 +38,17 @@ def export_items(store: ExpenseStore, ids: list[str]) -> dict[str, str]:
             staging = Path(temporary).resolve()
             if not staging.is_relative_to(folder.resolve()):
                 raise ValueError('导出临时目录不在工作台内')
-            append_materials(output, store, report_snapshot, staging, include_table=False)
+            def export_matter(item: dict[str, Any]) -> tuple[Path, str]:
+                # The materials-only export accepts complete takeout orders as PDFs, without OCR.
+                if (item['category'] == '外卖' and item.get('material_basis', 'standard') == 'standard'
+                        and not item.get('legacy') and not item.get('missing_acknowledged')
+                        and not invoice_waybill_required(item)):
+                    destination = staging / (item['id'] + '.pdf')
+                    _full_pages([store.attachment_path(a['id'])[0] for a in selected_attachments(item)], destination)
+                    return destination, '完整原件逐页A4'
+                return compose_matter(store, item, staging)
+
+            append_materials(output, store, report_snapshot, export_matter, include_table=False)
             if not len(output):
                 raise ValueError('没有可导出的页面')
             output.save(temp, garbage=4, deflate=True)

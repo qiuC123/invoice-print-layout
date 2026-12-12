@@ -1,6 +1,7 @@
 """Build a report, then atomically mark its matters submitted; preserve originals."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
 import hashlib
@@ -263,7 +264,7 @@ def person_allocation_lines(report: dict[str, Any]) -> list[str]:
 
 
 def append_materials(output: pymupdf.Document, store: ReportSource, report_snapshot: dict[str, Any],
-                     staging: Path, *, include_table: bool, preview_build: str | None = None) -> None:
+                     compose: Callable[[dict[str, Any]], tuple[Path | None, str]], *, include_table: bool) -> None:
     labels: dict[int, pymupdf.TextWriter] = {}
     for batch in material_batches(report_snapshot, store):
         item = batch[0]
@@ -279,16 +280,11 @@ def append_materials(output: pymupdf.Document, store: ReportSource, report_snaps
             item['layout'] = acknowledged_missing_note(item) + '；无材料，不生成凭证页'
             continue
         try:
-            if preview_build is None:
-                package, note = compose_matter(store, item, staging)
-            else:
-                from invoice_print_layout.expense_print_preview import create_expense_print_pdf
-                result = create_expense_print_pdf(store, item['id'], item['version'], build_id=preview_build)
-                if not result['page_count']:
-                    item['pages'] = '无材料'
-                    item['layout'] = result['layout']
-                    continue
-                package, note = store.root / '导出' / result['pdf'], result['layout']
+            package, note = compose(item)
+            if package is None:
+                item['pages'] = '无材料'
+                item['layout'] = note
+                continue
             start = len(output) + 1
             with pymupdf.open(package) as source:
                 output.insert_pdf(source)
@@ -353,7 +349,8 @@ def create_report(store: ExpenseStore, ids: list[str], options: dict[str, Any] |
         with tempfile.TemporaryDirectory(prefix='.report-', dir=folder) as temporary:
             staging = Path(temporary)
             with pymupdf.open() as output:
-                append_materials(output, store, report_snapshot, staging, include_table=include_table)
+                append_materials(output, store, report_snapshot, lambda item: compose_matter(store, item, staging),
+                                 include_table=include_table)
                 output.save(staging / 'report.pdf', garbage=4, deflate=True)
             with pymupdf.open(staging / 'report.pdf') as checked:
                 if not len(checked) or any(abs(p.rect.width-A4_WIDTH)>1 or abs(p.rect.height-A4_HEIGHT)>1 for p in checked):

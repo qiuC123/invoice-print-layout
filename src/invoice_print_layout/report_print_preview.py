@@ -10,7 +10,7 @@ from typing import Any
 import pymupdf
 
 from invoice_print_layout.expense_print_preview import (
-    _source_hashes, _unchanged,
+    _source_hashes, _unchanged, create_expense_print_pdf,
 )
 from invoice_print_layout.reimbursement import append_materials, normalize_options
 from invoice_print_layout.report_excel import TEMPLATE_NAME, create_excel
@@ -73,6 +73,10 @@ def create_report_print_preview(
         if hashlib.sha256(template.read_bytes()).hexdigest() != template_hash:
             raise ValueError('预览期间公司模板已变化，请重新打开预览')
 
+    def preview_matter(item: dict[str, Any]) -> tuple[Path | None, str]:
+        result = create_expense_print_pdf(store, item['id'], item['version'], build_id=build)
+        return (folder / result['pdf'] if result['page_count'] else None), result['layout']
+
     cached = _cached(folder, stem)
     if cached is not None:
         unchanged()
@@ -85,7 +89,7 @@ def create_report_print_preview(
             xlsx_name = stem + '.xlsx'
             summary = staging / 'summary.pdf'
             with pymupdf.open() as materials:  # type: ignore[no-untyped-call]
-                append_materials(materials, store, report, staging, include_table=True, preview_build=build)
+                append_materials(materials, store, report, preview_matter, include_table=True)
                 create_excel(template, items, normalized, staging / xlsx_name, summary_pdf=summary)
                 with pymupdf.open(summary) as combined:  # type: ignore[no-untyped-call]
                     if len(combined) != 1:
