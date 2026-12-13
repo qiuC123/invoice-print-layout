@@ -15,7 +15,7 @@ from invoice_print_layout.report_snapshot import material_batches, snapshot
 from invoice_print_layout.workbench import ExpenseStore
 from invoice_print_layout.workbench_export import export_items
 from tests.test_courier import make_courier_pair
-from tests.test_expense_print_preview import unchanged_snapshot
+from tests.test_expense_print_preview import matter, unchanged_snapshot
 from tests.test_rail_report_integration import install_excel, store_and_projects
 
 
@@ -141,9 +141,47 @@ def test_courier_rejects_replaced_original_and_mismatched_invoice_number(tmp_pat
     path.write_bytes(wrong.read_bytes())
     folder = tmp_path / 'output'
     folder.mkdir()
-    with pytest.raises(ValueError, match='原件'):
+    with pytest.raises(ValueError, match='^快递原件与保存时不一致'):
         reimbursement.compose_matter(store, deepcopy(item), folder)
     assert not list(folder.iterdir())
+
+
+@pytest.mark.parametrize(('label', 'role', 'compositor'), [
+    ('打车', 'trip', 'compose_print_package'), ('快递', 'detail', 'compose_courier_package'),
+])
+def test_missing_digest_blocks_cached_preview_and_mid_export_change_blocks_publication(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, label: str, role: str, compositor: str) -> None:
+    store, project, _ = store_and_projects(tmp_path)
+    item = matter(store, category='打车') if role == 'trip' else _courier(store, project, tmp_path)
+    key = item['id']
+    item = store.transition(key, 'verify')
+    error = f'{label}原件与保存时不一致，请重新检查材料；原记录已保留'
+    create_expense_print_preview(store, key, item['version'])
+    folder = store.root / '导出'
+    existing = {p.name: p.read_bytes() for p in folder.iterdir()}
+    records = store.attachment_records(key)
+    del records[next(a['id'] for a in item['attachments'] if a['role'] == role)]['digest']
+    output = tmp_path / 'output'
+    output.mkdir()
+    with monkeypatch.context() as patch:
+        patch.setattr(store, 'attachment_records', lambda _: records)
+        with pytest.raises(ValueError, match=f'^{error}$'):
+            create_expense_print_preview(store, key, item['version'])
+        with pytest.raises(ValueError, match=f'^{error}$'):
+            reimbursement.compose_matter(store, item, output)
+        assert not list(output.iterdir())
+
+    compose = getattr(reimbursement, compositor)
+
+    def replace_during_export(proof, invoice, *args):
+        result = compose(proof, invoice, *args)
+        invoice.write_bytes(invoice.read_bytes() + b'\n% changed')
+        return result
+
+    monkeypatch.setattr(reimbursement, compositor, replace_during_export)
+    with pytest.raises(ValueError, match=f"^{item['title']}：{error}$"):
+        export_items(store, [key])
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == existing
 
 
 def test_courier_equal_amount_cannot_pair_a_different_invoices_waybill(tmp_path: Path) -> None:

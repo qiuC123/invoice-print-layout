@@ -111,24 +111,13 @@ def selected_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
                   key=lambda a: (a['role'] in {'invoice', 'payment'}, a['name']))
 
 
-def validate_ride_originals(store: ReportSource, item: dict[str, Any]) -> None:
-    """A previously checked taxi proof cannot silently become a different PDF."""
+def validate_selected_originals(store: ReportSource, item: dict[str, Any], label: str) -> None:
     records = store.attachment_records(item['id'])
     for attachment in selected_attachments(item):
         path, _ = store.attachment_path(attachment['id'])
         digest = records.get(attachment['id'], {}).get('digest')
         if not digest or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise ValueError('打车原件与保存时不一致，请重新检查材料；原记录已保留')
-
-
-def validate_courier_originals(store: ReportSource, item: dict[str, Any]) -> None:
-    """Keep the selected invoice and waybill bound to their saved originals."""
-    records = store.attachment_records(item['id'])
-    for attachment in selected_attachments(item):
-        path, _ = store.attachment_path(attachment['id'])
-        digest = records.get(attachment['id'], {}).get('digest')
-        if not digest or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise ValueError('快递原件与保存时不一致，请重新检查材料；原记录已保留')
+            raise ValueError(f'{label}原件与保存时不一致，请重新检查材料；原记录已保留')
 
 
 def compose_matter(store: ReportSource, item: dict[str, Any], folder: Path) -> tuple[Path, str]:
@@ -181,7 +170,7 @@ def compose_matter(store: ReportSource, item: dict[str, Any], folder: Path) -> t
     grouped = {role: [p for r, p in paths if r == role] for role, _ in paths}
     amount = Decimal(item['amount'])
     if item['category'] == '打车':
-        validate_ride_originals(store, item)
+        validate_selected_originals(store, item, '打车')
         if len(grouped.get('trip', [])) != 1 or len(grouped.get('invoice', [])) != 1 or any(p.suffix.lower() != '.pdf' for _, p in paths):
             raise ValueError('打车请保留一份完整行程单PDF和一份对应电子发票PDF')
         trip, invoice = grouped['trip'][0], grouped['invoice'][0]
@@ -190,12 +179,12 @@ def compose_matter(store: ReportSource, item: dict[str, Any], folder: Path) -> t
             raise ValueError('打车行程与发票配对或台账金额不一致，请检查')
         pages = compose_print_package(trip, invoice, destination)
         validate_print_package(destination, pages, item['amount'], required_source_fragments(trip, invoice))
-        validate_ride_originals(store, item)
+        validate_selected_originals(store, item, '打车')
         note = ('行程单安全裁剪；同一发票全部页面保留，短续页在能减少纸张时优先合排，原票页码保留'
                 if pairs[0].invoice.page_count > 1 else '原助手安全裁剪＋上下拼版')
         return destination, note
     if invoice_waybill_required(item):
-        validate_courier_originals(store, item)
+        validate_selected_originals(store, item, '快递')
         if len(grouped.get('detail', [])) != 1 or len(grouped.get('invoice', [])) != 1 or any(p.suffix.lower() != '.pdf' for _, p in paths):
             raise ValueError('快递请保留一份运单明细PDF和一份对应电子发票PDF')
         detail, invoice = grouped['detail'][0], grouped['invoice'][0]
@@ -205,7 +194,7 @@ def compose_matter(store: ReportSource, item: dict[str, Any], folder: Path) -> t
         if d.kind == '顺丰' and d.invoice_number != bill.invoice_number:
             raise ValueError('顺丰明细与发票号码不对应')
         compose_courier_package(detail, invoice, destination, amount)
-        validate_courier_originals(store, item)
+        validate_selected_originals(store, item, '快递')
         return destination, '快递发票＋运单明细；付款截图保留为附件，不重复打印'
     if item['category'] == '外卖':
         from invoice_print_layout.receipt_intake import read_receipt, rows_of
