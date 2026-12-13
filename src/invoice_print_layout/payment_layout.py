@@ -3,14 +3,19 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from collections import defaultdict
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pymupdf
 
 from invoice_print_layout.layout import A4_WIDTH, A4_HEIGHT
+from invoice_print_layout.report_snapshot import payment_description, payment_group
 from invoice_print_layout.report_source import ReportSource
 from invoice_print_layout.print_packing import pack_fixed_sizes
+
+
+SHOPPING_DETAILS = {'purchase', 'order', 'receipt'}
 
 
 def shopping_detail_roles(item: dict[str, Any]) -> set[str]:
@@ -20,7 +25,7 @@ def shopping_detail_roles(item: dict[str, Any]) -> set[str]:
     if category is None and item.get('material_basis') == 'invoice_payment' and any(
             attachment['role'] == 'invoice' and attachment['available'] for attachment in item['attachments']):
         category = item.get('category')
-    return {'材料采购': {'purchase', 'order', 'receipt'}, '外卖': {'order'}}.get(str(category or ''), set())
+    return {'材料采购': SHOPPING_DETAILS, '外卖': {'order'}}.get(str(category or ''), set())
 
 
 def append_shopping_sheet(output: pymupdf.Document, store: ReportSource,
@@ -52,7 +57,7 @@ def append_shopping_sheet(output: pymupdf.Document, store: ReportSource,
             page.show_pdf_page(pymupdf.Rect(left, top, left + width, top + height), source, number)
 
 
-def supplementary_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
+def supplementary_attachments(item: dict[str, Any], *, shopping: bool = False) -> list[dict[str, Any]]:
     """Select only explicitly grouped supporting originals, never optional records."""
     matching = item.get('material_match') or {}
     if not isinstance(matching, dict):
@@ -69,18 +74,55 @@ def supplementary_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
         attachment = attachments.get(key)
         if attachment is None or not attachment['available']:
             raise ValueError('已关联的补充材料原件缺失，请补齐后打印')
+        # Shopping details (including orders recorded as receipts) are handled by the invoice rule.
+        if shopping and attachment['role'] in SHOPPING_DETAILS:
+            continue
         if attachment['role'] in {'invoice', 'receipt', 'payment', 'package'}:
             raise ValueError('补充材料不能替代发票或付款凭证，请检查用途')
         selected.append(attachment)
     return sorted(selected, key=lambda attachment: (attachment['name'], attachment['id']))
 
 
+def apply_payment_labels(output: pymupdf.Document, writers: dict[int, pymupdf.TextWriter]) -> None:
+    if not writers:
+        return
+    # Subset once across all label pages, without touching fonts in any original.
+    with pymupdf.open() as labels:
+        for writer in writers.values():
+            writer.write_text(labels.new_page(width=A4_WIDTH, height=A4_HEIGHT))
+        labels.subset_fonts()
+        for index, number in enumerate(writers):
+            target = output[number]
+            target.show_pdf_page(target.rect, labels, index)
+
+
+def _payment_lines(item: dict[str, Any], font: pymupdf.Font, width: float) -> list[str]:
+    cents = item.get('amount_cents')
+    amount = ('金额待确认' if item.get('amount_pending') or cents is None
+              else f'{Decimal(cents).scaleb(-2):,.2f}')
+    description = payment_description(item)
+    if font.text_length(f'{description} {amount}', fontsize=10) <= width:
+        return [f'{description} {amount}']
+    # Reserve a separate line for the complete amount when the description is long.
+    if font.text_length(description, fontsize=10) > width:
+        description = description[:int(width / 10) - 5] + '…' + description[-4:]
+    return [description, amount]
+
+
 def append_payments(output: pymupdf.Document, store: ReportSource, items: list[dict[str, Any]],
-                    *, page_offset: int = 0) -> None:
+                    *, page_offset: int = 0, labels: dict[int, pymupdf.TextWriter] | None = None) -> None:
     """Fill A4 pages in expense order, left to right and then top to bottom."""
+    writers = {} if labels is None else labels
+    font = pymupdf.Font('china-s')
     slot = 0
+    group = None
     cell_w, cell_h = (A4_WIDTH - 48) / 3, (A4_HEIGHT - 36) / 2
     for item in items:
+        current = payment_group(item)
+        if current != group:
+            slot = 0
+            group = current
+        lines = _payment_lines(item, font, cell_w)
         page_numbers: set[int] = set()
         attachments = [a for a in item['attachments'] if a['role'] == 'payment' and a['available']]
         if not attachments:
@@ -101,16 +143,28 @@ def append_payments(output: pymupdf.Document, store: ReportSource, items: list[d
                     for page in range(len(source)):
                         if slot == 0:
                             output.new_page(width=A4_WIDTH, height=A4_HEIGHT)
+                            writers[len(output) - 1] = pymupdf.TextWriter(output[-1].rect)
                         left = 12 + (slot % 3) * (cell_w + 12)
                         top = 12 + (slot // 3) * (cell_h + 12)
-                        output[-1].show_pdf_page(pymupdf.Rect(left, top, left + cell_w, top + cell_h), source, page, keep_proportion=True)
+                        target = output[-1]
+                        cell = pymupdf.Rect(left, top + 16 * len(lines), left + cell_w, top + cell_h)
+                        original_rect = source[page].rect
+                        height = min(cell.height, cell_w * original_rect.height / original_rect.width)
+                        image_top = (cell.y0 + cell.y1 - height) / 2
+                        for i, line in enumerate(lines):
+                            x = left + (cell_w - font.text_length(line, fontsize=10)) / 2
+                            y = image_top - 6 - 16 * (len(lines) - 1 - i)
+                            writers[target.number].append((x, y), line, font=font, fontsize=10)
+                        target.show_pdf_page(cell, source, page, keep_proportion=True)
                         page_numbers.add(page_offset + len(output))
                         slot = (slot + 1) % 6
                 finally:
                     if source is not original:
                         source.close()
         item['pages'] = ','.join(str(p) for p in sorted(page_numbers))
-        item['layout'] = '仅支付凭证：A4纸3列×2行，每页最多6份，完整等比缩放不裁切'
+        item['layout'] = '仅支付凭证：按主表分类另起页，A4纸3列×2行，每页最多6份，完整等比缩放不裁切'
+    if labels is None:
+        apply_payment_labels(output, writers)
 
 
 def _append_invoice_payments_base(output: pymupdf.Document, store: ReportSource, item: dict[str, Any],

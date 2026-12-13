@@ -17,10 +17,12 @@ from invoice_print_layout.expense_print_preview import create_expense_print_prev
 from invoice_print_layout.intake_queue import IntakeQueue
 from invoice_print_layout.layout import A4_HEIGHT, A4_WIDTH
 from invoice_print_layout.report_excel import TEMPLATE_NAME
+from invoice_print_layout.report_print_preview import create_report_print_preview
 from invoice_print_layout.material_matching import MaterialMatching
 from invoice_print_layout.project_registry import ProjectRegistry
 from invoice_print_layout.workbench import ExpenseStore
 from invoice_print_layout.workbench_export import export_items
+from tests.test_rail_report_integration import install_excel
 
 
 HALF_HEIGHT = (A4_HEIGHT - 36) / 2
@@ -337,6 +339,44 @@ def mark_supports(store: ExpenseStore, item_id: str, ids: Any) -> dict[str, Any]
         data['material_match'] = {'support_attachment_ids': ids}
         database.execute('UPDATE expenses SET data=? WHERE id=?', (json.dumps(data, ensure_ascii=False), item_id))
     return store.get(item_id)
+
+
+@pytest.mark.parametrize(('category', 'detail'), [('材料采购', 'purchase'), ('外卖', 'order')])
+def test_shopping_export_keeps_only_linked_supplements_at_full_size(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, category: str, detail: str) -> None:
+    store = ExpenseStore(tmp_path / 'workspace')
+    key = store.create({'title': 'Synthetic shopping', 'category': category, 'amount': '30',
+                        'material_basis': 'invoice_payment'})['id']
+    for name, role in [('INVOICE', 'invoice'), ('PAYMENT', 'payment'), ('DETAIL', detail),
+                       ('RECEIPT', 'receipt'), ('OPTIONAL', 'other'), ('BOUND', 'other')]:
+        item = store.add_attachment(key, name + '.pdf', support_pdf(name, 2 if name == 'BOUND' else 1), role)
+    ids = {a['name']: a['id'] for a in item['attachments']}
+    mark_supports(store, key, [ids['DETAIL.pdf'], ids['RECEIPT.pdf'], ids['BOUND.pdf']])
+    item = store.transition(key, 'verify')
+    captured: list[dict[str, Any]] = []
+    install_excel(store, monkeypatch, captured)
+    folder = store.root / '导出'
+    exported = export_items(store, [key])
+    single = create_expense_print_preview(store, key, item['version'])
+    preview = create_report_print_preview(store, [key])
+    formal = report.create_report(store, [key], submit=False, include_table=True)
+    for result, offset in [(exported, 0), (single, 0), (preview, 1), (formal, 1)]:
+        path = folder / result['pdf']
+        with pymupdf.open(path) as pdf:
+            assert [page.get_text().splitlines()[0] for page in list(pdf)[offset:]] == [
+                'INVOICE-TOP-0', 'PAYMENT-TOP-0', 'BOUND-TOP-0', 'BOUND-TOP-1']
+            assert not any(label in page.get_text() for page in pdf for label in ('DETAIL-', 'RECEIPT-', 'OPTIONAL-'))
+        assert_full_size_supports(path, 'BOUND', image=False)
+    assert [(row['amount_cents'], row['pages']) for row in captured] == [(3000, '2-5')] * 2
+    assert '| 1-4 |' in (folder / exported['md']).read_text(encoding='utf-8')
+    store.attachment_path(ids['BOUND.pdf'])[0].unlink()
+    assert store.get(key)['ready']
+    with pytest.raises(ValueError, match='补充材料原件缺失'):
+        export_items(store, [key])
+    with pytest.raises(ValueError, match='补充材料原件缺失'):
+        create_report_print_preview(store, [key])
+    with pytest.raises(ValueError, match='补充材料原件缺失'):
+        report.create_report(store, [key], submit=False, include_table=True)
 
 
 @pytest.mark.parametrize('received_role', ['invoice', 'payment'])

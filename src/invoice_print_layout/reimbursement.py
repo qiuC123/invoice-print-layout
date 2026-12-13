@@ -1,6 +1,7 @@
 """Build a report, then atomically mark its matters submitted; preserve originals."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
 import hashlib
@@ -19,7 +20,8 @@ from invoice_print_layout.layout import (A4_WIDTH, A4_HEIGHT, compose_print_pack
     validate_takeout_print_package)
 from invoice_print_layout.report_excel import create_excel, validate_template, spreadsheet_runtime, TEMPLATE_NAME, PAYMENTS
 from invoice_print_layout.payment_layout import (
-    append_invoice_payments, append_payments, append_shopping_sheet, shopping_detail_roles, supplementary_attachments,
+    append_invoice_payments, append_payments, append_shopping_sheet, apply_payment_labels,
+    shopping_detail_roles, supplementary_attachments,
 )
 from invoice_print_layout.storage import safe_filename_part
 from invoice_print_layout.workbench import ExpenseStore, expense_identifier_keys
@@ -33,25 +35,39 @@ from invoice_print_layout.transaction_evidence import (
 )
 
 
+def _append_full_pages(output: pymupdf.Document, paths: list[Path]) -> None:
+    for path in paths:
+        with pymupdf.open(path) as original:
+            if original.needs_pass:
+                raise ValueError('附件已加密')
+            if original.is_pdf:
+                original.bake(annots=True, widgets=False)
+                source = original
+            else:
+                source = pymupdf.open('pdf', original.convert_to_pdf())
+            try:
+                if not len(source):
+                    raise ValueError('附件没有可读取页面')
+                for page in range(len(source)):
+                    target = output.new_page(width=A4_WIDTH, height=A4_HEIGHT)
+                    target.show_pdf_page(pymupdf.Rect(12, 12, A4_WIDTH-12, A4_HEIGHT-12), source, page)
+            finally:
+                if source is not original:
+                    source.close()
+
+
 def _full_pages(paths: list[Path], destination: Path) -> None:
     with pymupdf.open() as output:
-        for path in paths:
-            with pymupdf.open(path) as original:
-                if original.needs_pass:
-                    raise ValueError('附件已加密')
-                if original.is_pdf:
-                    original.bake(annots=True, widgets=False)
-                    source = original
-                else:
-                    source = pymupdf.open('pdf', original.convert_to_pdf())
-                try:
-                    for page in range(len(source)):
-                        target = output.new_page(width=A4_WIDTH, height=A4_HEIGHT)
-                        target.show_pdf_page(pymupdf.Rect(12, 12, A4_WIDTH-12, A4_HEIGHT-12), source, page)
-                finally:
-                    if source is not original:
-                        source.close()
+        _append_full_pages(output, paths)
         output.save(destination, garbage=4, deflate=True)
+
+
+def _shopping_attachments(item: dict[str, Any], details: set[str]) -> tuple[
+        list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    available = [a for a in item['attachments'] if a['available']]
+    invoices = [a for a in available if a['role'] == 'invoice']
+    proofs = [a for a in available if a['role'] == 'payment' or (not invoices and a['role'] in details)]
+    return invoices, proofs, supplementary_attachments(item, shopping=True)
 
 
 def selected_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
@@ -69,9 +85,8 @@ def selected_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
                       key=lambda a: (a['role'] == 'invoice', a['name']))
     shopping = shopping_detail_roles(item)
     if shopping:
-        available = [a for a in item['attachments'] if a['available']]
-        roles = {'invoice', 'payment'} if any(a['role'] == 'invoice' for a in available) else shopping | {'payment'}
-        return [a for a in available if a['role'] in roles]
+        invoices, proofs, supplements = _shopping_attachments(item, shopping)
+        return invoices + proofs + supplements
     if item.get('material_basis') == 'invoice_payment':
         return sorted((a for a in item['attachments']
                        if a['role'] in {'invoice', 'receipt', 'payment'} and a['available']),
@@ -126,15 +141,19 @@ def compose_matter(store: ReportSource, item: dict[str, Any], folder: Path) -> t
         # module's existing import of this final compositor.
         from invoice_print_layout.expense_print_preview import _compose_partial
         return _compose_partial(store, item, folder)
-    if shopping_detail_roles(item) and not invoice_trip_required(item) and not invoice_waybill_required(item):
-        attachments = selected_attachments(item)
-        invoices = [a for a in attachments if a['role'] == 'invoice']
+    shopping = shopping_detail_roles(item)
+    if shopping and not invoice_trip_required(item) and not invoice_waybill_required(item):
+        invoices, proofs, supplements = _shopping_attachments(item, shopping)
+        note = '同笔发票合一页，支付截图另页' if invoices else '购买明细与支付截图同页'
         with pymupdf.open() as output:
             if invoices:
                 append_shopping_sheet(output, store, invoices, columns=1)
-            append_shopping_sheet(output, store, [a for a in attachments if a['role'] != 'invoice'], columns=2)
+            append_shopping_sheet(output, store, proofs, columns=2)
+            if supplements:
+                _append_full_pages(output, [store.attachment_path(a['id'])[0] for a in supplements])
+                note += '；已关联补充材料完整原件逐页A4，不另计费用'
             output.save(destination, garbage=4, deflate=True)
-        return destination, '同笔发票合一页，支付截图另页' if invoices else '购买明细与支付截图同页'
+        return destination, note
     if (item.get('material_basis') == 'invoice_payment' and not invoice_trip_required(item)
             and not invoice_waybill_required(item)):
         with pymupdf.open() as output:
@@ -261,6 +280,42 @@ def person_allocation_lines(report: dict[str, Any]) -> list[str]:
     return lines
 
 
+def append_materials(output: pymupdf.Document, store: ReportSource, report_snapshot: dict[str, Any],
+                     compose: Callable[[dict[str, Any]], tuple[Path | None, str]], *, include_table: bool) -> None:
+    labels: dict[int, pymupdf.TextWriter] = {}
+    for batch in material_batches(report_snapshot, store):
+        item = batch[0]
+        if item.get('material_basis') == 'payment_only' and item['complete'] and not item.get('missing_acknowledged'):
+            append_payments(output, store, batch, labels=labels)
+            continue
+        if len(batch) > 1:
+            from invoice_print_layout.invoice_two_up import append_invoice_pairs
+            append_invoice_pairs(output, store, batch)
+            continue
+        if item.get('missing_acknowledged') and not selected_attachments(item):
+            item['pages'] = '无材料'
+            item['layout'] = acknowledged_missing_note(item) + '；无材料，不生成凭证页'
+            continue
+        try:
+            package, note = compose(item)
+            if package is None:
+                item['pages'] = '无材料'
+                item['layout'] = note
+                continue
+            start = len(output) + 1
+            with pymupdf.open(package) as source:
+                output.insert_pdf(source)
+            item['pages'] = f'{start}-{len(output)}' if len(output) != start else str(start)
+            item['layout'] = note
+        except Exception as exc:
+            raise ValueError(f"{item['title']}：{exc}") from exc
+    apply_payment_labels(output, labels)
+    if include_table:
+        for item in report_snapshot['items']:
+            if item.get('pages') != '无材料':
+                item['pages'] = re.sub(r'\d+', lambda match: str(int(match.group()) + 1), item['pages'])
+
+
 def create_report(store: ExpenseStore, ids: list[str], options: dict[str, Any] | None = None, *,
                   submit: bool = True, include_table: bool = False,
                   submit_request_id: str | None = None) -> dict[str, str]:
@@ -311,38 +366,13 @@ def create_report(store: ExpenseStore, ids: list[str], options: dict[str, Any] |
         with tempfile.TemporaryDirectory(prefix='.report-', dir=folder) as temporary:
             staging = Path(temporary)
             with pymupdf.open() as output:
-                for batch in material_batches(report_snapshot, store):
-                    item = batch[0]
-                    if item.get('material_basis') == 'payment_only' and not item.get('missing_acknowledged'):
-                        append_payments(output, store, batch)
-                        continue
-                    if len(batch) > 1:
-                        from invoice_print_layout.invoice_two_up import append_invoice_pairs
-                        append_invoice_pairs(output, store, batch)
-                        continue
-                    if item.get('missing_acknowledged') and not selected_attachments(item):
-                        item['pages'] = '无材料'
-                        item['layout'] = acknowledged_missing_note(item) + '；无材料，不生成凭证页'
-                        continue
-                    try:
-                        package, note = compose_matter(store, item, staging)
-                        start = len(output) + 1
-                        with pymupdf.open(package) as source:
-                            output.insert_pdf(source)
-                        item['pages'] = f'{start}-{len(output)}' if len(output) != start else str(start)
-                        item['layout'] = note
-                    except Exception as exc:
-                        raise ValueError(f"{item['title']}：{exc}") from exc
+                append_materials(output, store, report_snapshot, lambda item: compose_matter(store, item, staging),
+                                 include_table=include_table)
                 output.save(staging / 'report.pdf', garbage=4, deflate=True)
             with pymupdf.open(staging / 'report.pdf') as checked:
                 if not len(checked) or any(abs(p.rect.width-A4_WIDTH)>1 or abs(p.rect.height-A4_HEIGHT)>1 for p in checked):
                     raise ValueError('报销包含非A4页面，请检查原打印包')
             if include_table:
-                # The table is the first physical PDF page, including the page
-                # references written into the same workbook and MD checklist.
-                for item in items:
-                    if item.get('pages') != '无材料':
-                        item['pages'] = re.sub(r'\d+', lambda match: str(int(match.group()) + 1), item['pages'])
                 summary = staging / 'summary.pdf'
                 create_excel(template, items, options, staging / 'report.xlsx', summary_pdf=summary)
                 with pymupdf.open(summary) as combined, pymupdf.open(staging / 'report.pdf') as materials:
@@ -353,7 +383,7 @@ def create_report(store: ExpenseStore, ids: list[str], options: dict[str, Any] |
                 create_excel(template, items, options, staging / 'report.xlsx')
             def clean(value: object) -> str:
                 return str(value).replace('|', '/').replace('\n', ' ').replace('\r', ' ')
-            lines = ['# 报销材料清单', '', '打印：A4、每张纸1页。材料按报销表从上到下的项目顺序排列，同一报销子项连续放置；同项目同类别同子项的合格单发票按原字号每张A4上下两张，奇数末张单独一页，仅支付凭证每张A4最多6份，同项目同类别同子项内连续费用可合页，其他额外必需材料保持完整。快递采用发票＋运单明细，付款截图保留为附件。同笔票据与付款材料仅在原印刷大小不变、原页完整保留且能减少页数时自动重排；其他事项保持各自排版。不要在打印窗口再次设置多页合一。',
+            lines = ['# 报销材料清单', '', '打印：A4、每张纸1页。材料按报销表从上到下的项目顺序排列，同一报销子项连续放置；同项目同类别同子项的合格单发票按原字号每张A4上下两张，奇数末张单独一页，仅支付凭证每张A4最多6份，同项目同主表分类内连续费用可合页，逐份标注本笔金额，其他额外必需材料保持完整。快递采用发票＋运单明细，付款截图保留为附件。同笔票据与付款材料仅在原印刷大小不变、原页完整保留且能减少页数时自动重排；其他事项保持各自排版。不要在打印窗口再次设置多页合一。',
                      f"报销人：{clean(options['person'] or '待填写')}；期间：{clean(options['period'])}",
                      f"付款来源：{PAYMENTS[options['payment']][1]}。{'制作成功后自动标记已提交，不代表报销到账。' if submit else '试生成，仅供审阅，未改变提交状态。'}", '',
                      '| 事项编号 | 项目 | 类别 | 事项 | 消费日期 | 金额 | PDF页码 | 排版／凭证方式 | 费用归属人 |',

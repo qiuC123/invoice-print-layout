@@ -83,7 +83,7 @@ class ManifestSource:
             if (type(cents) is not int or not 0 <= cents <= 99_999_999_900 or category not in CATEGORIES or
                     basis not in {'standard', 'invoice_payment', 'payment_only'}):
                 raise ValueError(f'费用 {key} 的金额、类别或凭证方式无效')
-            fields = ('expense_date', 'merchant', 'display_name', 'report_section', 'report_group',
+            fields = ('expense_date', 'merchant', 'shop_name', 'display_name', 'report_section', 'report_group',
                       'project_type', 'project_name', 'order_number', 'reimbursement_person_label')
             item: dict[str, Any] = {field: _text(row, field) for field in fields}
             if item['expense_date'] and date.fromisoformat(item['expense_date']).isoformat() != item['expense_date']:

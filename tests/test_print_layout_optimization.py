@@ -55,7 +55,9 @@ def _hashes(store: ExpenseStore) -> dict[str, str]:
     return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in store.files.iterdir()}
 
 
-def _baseline_scale(proof: dict[str, Any]) -> float:
+def _baseline_scale(proof: dict[str, Any], *, payment_only: bool = False) -> float:
+    if payment_only:
+        return min((FULL_WIDTH - 2 * GAP) / 3 / proof['width'], (HALF_HEIGHT - 16) / proof['height'])
     width = QUARTER_WIDTH if proof['role'] == 'payment' else FULL_WIDTH
     height = FULL_HEIGHT if proof['role'] == 'other' else HALF_HEIGHT
     return min(width / proof['width'], height / proof['height'])
@@ -67,7 +69,8 @@ def _spans(document: pymupdf.Document) -> list[dict[str, Any]]:
 
 
 def _assert_complete_at_baseline_scale(document: pymupdf.Document,
-                                       proofs: list[dict[str, Any]], *, has_bitmaps: bool = False) -> None:
+                                       proofs: list[dict[str, Any]], *, has_bitmaps: bool = False,
+                                       payment_only: bool = False) -> None:
     text = '\n'.join(page.get_text() for page in document)
     spans = _spans(document)
     assert sum(len(page.get_drawings()) for page in document) == 5 * len(proofs)
@@ -77,7 +80,7 @@ def _assert_complete_at_baseline_scale(document: pymupdf.Document,
             assert not page.get_images(), 'Native proof text and QR paths must remain vector-based'
     for proof in proofs:
         marker = proof['marker']
-        scale = _baseline_scale(proof)
+        scale = _baseline_scale(proof, payment_only=payment_only)
         for label in ('TOP', 'BOTTOM'):
             token = marker + '-' + label
             assert text.count(token) == 1, f'Missing or repeated source fragment: {token}'
@@ -115,7 +118,7 @@ def test_three_portrait_payments_fit_below_voucher_without_smaller_type(tmp_path
     assert _hashes(store) == original_hashes and store.list_items() == original_rows
 
 
-def test_five_portrait_payments_fit_one_page_at_their_existing_size(
+def test_five_portrait_payments_fill_labelled_cells_without_losing_edges(
         tmp_path: Path) -> None:
     store = ExpenseStore(tmp_path)
     proofs = [_proof(f'SINGLE-{i}', 'payment') for i in range(5)]
@@ -126,13 +129,13 @@ def test_five_portrait_payments_fit_one_page_at_their_existing_size(
     original_hashes, original_rows = _hashes(store), store.list_items()
     with pymupdf.open() as output:
         append_payments(output, store, [same])
-        assert len(output) == 1, 'Five proofs belonging to one expense fit at their existing size'
-        _assert_complete_at_baseline_scale(output, proofs)
+        assert len(output) == 1, 'Five proofs and their labels fit on one page'
+        _assert_complete_at_baseline_scale(output, proofs, payment_only=True)
         assert same['pages'] == '1'
     with pymupdf.open() as output:
         append_payments(output, store, separate)
         assert len(output) == 1
-        _assert_complete_at_baseline_scale(output, separate_proofs)
+        _assert_complete_at_baseline_scale(output, separate_proofs, payment_only=True)
         assert [item['pages'] for item in separate] == ['1'] * len(separate)
         assert [line for line in output[0].get_text().splitlines() if line.endswith('-TOP')] == [
             proof['marker'] + '-TOP' for proof in separate_proofs]
@@ -216,10 +219,10 @@ def test_multipage_bitmap_source_preserves_image_size_digest_and_existing_page_o
                 for number in range(2)] == prefix_pixels
         with pymupdf.open() as packed_only:
             packed_only.insert_pdf(output, from_page=2, to_page=2)
-            _assert_complete_at_baseline_scale(packed_only, proofs, has_bitmaps=True)
+            _assert_complete_at_baseline_scale(packed_only, proofs, has_bitmaps=True, payment_only=True)
         actual_images = output[2].get_image_info(hashes=True)
         assert len(actual_images) == 5
-        scale = _baseline_scale(proofs[0])
+        scale = _baseline_scale(proofs[0], payment_only=True)
         for image in images:
             matches = [actual for actual in actual_images if actual['digest'] == image['digest']]
             assert len(matches) == 1

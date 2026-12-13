@@ -121,7 +121,7 @@ def test_payment_batches_keep_canonical_order_and_respect_projects_and_categorie
     for item in items:
         item.update(material_basis='payment_only', complete=True)
     assert [[item['id'] for item in batch] for batch in material_batches(snapshot(items))] == [
-        ['a1', 'a2'], ['b1'], ['express'], ['sf']]
+        ['a1', 'a2'], ['b1'], ['express', 'sf']]
 
 
 def stored_expense(store: ExpenseStore, label: str, category: str, *,
@@ -158,7 +158,7 @@ def test_pdf_manifest_and_excel_follow_report_order_without_cross_group_pages(
     by_label = {item['title']: item for item in items}
     expected_pages = [['RAIL'], ['TAXI'], ['HOTEL_A_ONE'], ['HOTEL_INVOICE'],
                       ['HOTEL_A_TWO', 'HOTEL_A_THREE'], ['HOTEL_B'],
-                      ['CABLE_ONE', 'CABLE_TWO'], ['USB']]
+                      ['CABLE_ONE', 'CABLE_TWO', 'USB']]
     expected_labels = [label for page in expected_pages for label in page]
     expected_ids = [by_label[label]['id'] for label in expected_labels]
     original_files = {path: path.read_bytes() for path in store.files.iterdir()}
@@ -189,18 +189,37 @@ def test_pdf_manifest_and_excel_follow_report_order_without_cross_group_pages(
     detail_lines = [line for line in markdown.splitlines()
                     if line.startswith('| ') and line.split('|')[1].strip() in expected_ids]
     assert [line.split('|')[1].strip() for line in detail_lines] == expected_ids
+    page_by_id = {by_label[label]['id']: str(number)
+                  for number, labels in enumerate(expected_pages, 1) for label in labels}
+    assert {line.split('|')[1].strip(): line.split('|')[7].strip() for line in detail_lines} == page_by_id
     if mode != 'legacy':
         assert [item['id'] for item in excel_items] == expected_ids
-        page_by_id = {by_label[label]['id']: str(number)
-                      for number, labels in enumerate(expected_pages, 1) for label in labels}
         assert {item['id']: item['pages'] for item in excel_items} == page_by_id
-        assert {line.split('|')[1].strip(): line.split('|')[7].strip()
-                for line in detail_lines} == page_by_id
     assert all(path.read_bytes() == content for path, content in original_files.items())
     if mode == 'formal':
         assert all(item['stage'] == 'submitted' and item['report_files'] == result for item in store.list_items())
     else:
         assert store.list_items() == before
+
+
+def test_materials_only_takeout_export_keeps_pdf_order_and_invoice_without_relaxing_formal_rules(
+        tmp_path: Path) -> None:
+    store = ExpenseStore(tmp_path / 'workspace')
+    item = store.create({'title': 'Takeout', 'category': '外卖', 'amount': '5.12', 'project': 'A'})
+    for role in ('invoice', 'order'):
+        store.add_attachment(item['id'], role + '.pdf', marked_pdf(role), role)
+    item = store.transition(item['id'], 'verify')
+    payment = stored_expense(store, 'Tools', '材料采购')
+    result = export_items(store, [payment['id'], item['id']])
+    with pymupdf.open(store.root / '导出' / result['pdf']) as pdf:
+        assert len(pdf) == 3
+        assert pdf[0].get_text().splitlines() == ['BEGIN order', 'END order']
+        assert pdf[1].get_text().splitlines() == ['BEGIN invoice', 'END invoice']
+        assert '现场购材料 · Tools 1.23' in pdf[2].get_text()
+    checklist = (store.root / '导出' / result['md']).read_text(encoding='utf-8')
+    assert '| 1-2 |' in checklist and '| 3 |' in checklist
+    with pytest.raises(ValueError, match='完整订单截图'):
+        reimbursement.compose_matter(store, item, tmp_path)
 
 
 def test_excel_detail_rows_and_summary_formulas_follow_template_order(tmp_path: Path) -> None:
@@ -237,7 +256,7 @@ def test_excel_detail_rows_and_summary_formulas_follow_template_order(tmp_path: 
     assert source.read_bytes() == before
 
 
-def test_payment_subitems_sharing_overflow_row_still_have_separate_pages(tmp_path: Path) -> None:
+def test_payment_subitems_fill_six_slots_in_order_even_when_summary_rows_overflow(tmp_path: Path) -> None:
     store = ExpenseStore(tmp_path / 'workspace')
     items = [stored_expense(store, f'GROUP_{i}_ONE', '材料采购', group=f'Group {i}') for i in range(6)]
     items += [stored_expense(store, 'GROUP_4_TWO', '材料采购', group='Group 4'),
@@ -247,9 +266,9 @@ def test_payment_subitems_sharing_overflow_row_still_have_separate_pages(tmp_pat
     assert len(overflow['items']) == 4
     result = export_items(store, [item['id'] for item in items])
     with pymupdf.open(store.root / '导出' / result['pdf']) as pdf:
-        assert len(pdf) == 6
-        expected_labels = [[f'GROUP_{index}_ONE'] for index in range(4)] + [
-            ['GROUP_4_ONE', 'GROUP_4_TWO'], ['GROUP_5_ONE', 'GROUP_5_TWO']]
+        assert len(pdf) == 2
+        expected_labels = [[*[f'GROUP_{index}_ONE' for index in range(5)], 'GROUP_4_TWO'],
+                           ['GROUP_5_ONE', 'GROUP_5_TWO']]
         for page, labels in zip(pdf, expected_labels, strict=True):
             assert [line.removeprefix('BEGIN ') for line in page.get_text().splitlines()
                     if line.startswith('BEGIN ')] == labels

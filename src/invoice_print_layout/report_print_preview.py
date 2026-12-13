@@ -9,17 +9,16 @@ from typing import Any
 
 import pymupdf
 
-from invoice_print_layout.payment_layout import append_payments
 from invoice_print_layout.expense_print_preview import (
     _source_hashes, _unchanged, create_expense_print_pdf,
 )
-from invoice_print_layout.reimbursement import normalize_options
+from invoice_print_layout.reimbursement import append_materials, normalize_options
 from invoice_print_layout.report_excel import TEMPLATE_NAME, create_excel
-from invoice_print_layout.report_snapshot import material_batches, snapshot
+from invoice_print_layout.report_snapshot import snapshot
 from invoice_print_layout.report_source import ReportSource
 from invoice_print_layout.workbench_runtime import source_build_id
 
-PREVIEW_FORMAT = 'report-print-preview-v4-payment-six'
+PREVIEW_FORMAT = 'report-print-preview-v5-payment-labels'
 
 
 def _cached(folder: Path, stem: str) -> dict[str, Any] | None:
@@ -74,6 +73,10 @@ def create_report_print_preview(
         if hashlib.sha256(template.read_bytes()).hexdigest() != template_hash:
             raise ValueError('预览期间公司模板已变化，请重新打开预览')
 
+    def preview_matter(item: dict[str, Any]) -> tuple[Path | None, str]:
+        result = create_expense_print_pdf(store, item['id'], item['version'], build_id=build)
+        return (folder / result['pdf'] if result['page_count'] else None), result['layout']
+
     cached = _cached(folder, stem)
     if cached is not None:
         unchanged()
@@ -82,49 +85,18 @@ def create_report_print_preview(
     try:
         with tempfile.TemporaryDirectory(prefix='.report-preview-', dir=folder) as temporary:
             staging = Path(temporary)
-            materials: list[Path] = []
-            count = 1
-            for batch in material_batches(report, store):
-                item = batch[0]
-                if item.get('material_basis') == 'payment_only' and item['complete'] and not item.get('missing_acknowledged'):
-                    payment_path = staging / ('payments-' + item['id'] + '.pdf')
-                    with pymupdf.open() as payment_pages:  # type: ignore[no-untyped-call]
-                        append_payments(payment_pages, store, batch, page_offset=count)
-                        payment_pages.save(payment_path, garbage=4, deflate=True)
-                        count += len(payment_pages)
-                    materials.append(payment_path)
-                    continue
-                if len(batch) > 1:
-                    from invoice_print_layout.invoice_two_up import append_invoice_pairs
-                    paired = staging / ('invoices-' + item['id'] + '.pdf')
-                    with pymupdf.open() as invoice_pages:  # type: ignore[no-untyped-call]
-                        append_invoice_pairs(invoice_pages, store, batch)
-                        invoice_pages.save(paired, garbage=4, deflate=True)
-                    for invoice in batch:
-                        invoice['pages'] = str(count + 1)
-                    materials.append(paired)
-                    count += 1
-                    continue
-                result = create_expense_print_pdf(store, item['id'], item['version'], build_id=build)
-                pages = result['page_count']
-                if pages:
-                    item['pages'] = str(count + 1) if pages == 1 else f'{count + 1}-{count + pages}'
-                    materials.append(folder / result['pdf'])
-                    count += pages
-                else:
-                    item['pages'] = '无材料'
-                item['layout'] = result['layout']
             pdf_name = stem + '.pdf'
             xlsx_name = stem + '.xlsx'
             summary = staging / 'summary.pdf'
-            create_excel(template, items, normalized, staging / xlsx_name, summary_pdf=summary)
-            with pymupdf.open(summary) as combined:  # type: ignore[no-untyped-call]
-                if len(combined) != 1:
-                    raise ValueError('报销主表应为一页，请检查公司模板')
-                for material in materials:
-                    with pymupdf.open(material) as document:  # type: ignore[no-untyped-call]
-                        combined.insert_pdf(document)
-                combined.save(staging / pdf_name, garbage=4, deflate=True)
+            with pymupdf.open() as materials:  # type: ignore[no-untyped-call]
+                append_materials(materials, store, report, preview_matter, include_table=True)
+                create_excel(template, items, normalized, staging / xlsx_name, summary_pdf=summary)
+                with pymupdf.open(summary) as combined:  # type: ignore[no-untyped-call]
+                    if len(combined) != 1:
+                        raise ValueError('报销主表应为一页，请检查公司模板')
+                    if len(materials):
+                        combined.insert_pdf(materials)
+                    combined.save(staging / pdf_name, garbage=4, deflate=True)
             png_names: list[str] = []
             sizes: list[dict[str, float]] = []
             with pymupdf.open(staging / pdf_name) as document:  # type: ignore[no-untyped-call]
