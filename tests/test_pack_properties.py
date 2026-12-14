@@ -1,4 +1,5 @@
 import hashlib
+from itertools import permutations
 import json
 from pathlib import Path
 from random import Random
@@ -11,6 +12,7 @@ import pymupdf
 import pytest
 
 from invoice_print_layout import report_excel
+from invoice_print_layout.reimbursement import selected_attachments
 from invoice_print_layout.report_pack import create_pack
 
 
@@ -74,10 +76,11 @@ def fee(path, key, category, roles, *, requires_payment, rule_category=None, pag
     for number, role in enumerate(roles):
         name = f'{key}-{number}'
         original = path / f'{name}.pdf'
+        marker = name if role == 'other' else key
         with pymupdf.open() as pdf:
             for index in range(pages):
                 page = pdf.new_page(width=300, height=400)
-                page.insert_text((20, 30), f'{role.upper()} {key} P{index}')
+                page.insert_text((20, 30), f'{role.upper()} {marker} P{index}')
             pdf.save(original)
         attachments.append({'id': name, 'role': role, 'path': original.name,
                             'sha256': hashlib.sha256(original.read_bytes()).hexdigest()})
@@ -145,6 +148,37 @@ def test_shopping_prefers_invoices_and_groups_proofs_by_payment(tmp_path, packag
     payment_only = fee(tmp_path, 'needs-detail', category, ['payment'], requires_payment=True)
     with pytest.raises(ValueError, match='订单记录|购买明细'):
         package([payment_only], case=1)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_shopping_without_invoice_keeps_linked_originals_in_any_order(tmp_path, package, reverse):
+    rows, expected_pages, expected_ids = [], [], {}
+    for key, category, proofs, extras, linked in [
+        ('minimal', '外卖', ['order', 'payment'], 1, [0]),
+        ('multiple', '外卖', ['payment', 'order'], 4, [3, 1]),
+        ('mixed', '材料采购', ['purchase', 'receipt', 'order', 'payment'], 2, [0]),
+        ('optional', '材料采购', ['order', 'payment'], 1, []),
+    ]:
+        supports = [f'{key}-{len(proofs) + i}' for i in linked]
+        row = fee(tmp_path, key, category, proofs + ['other'] * extras, requires_payment=True,
+                  support_attachment_ids=supports)
+        for attachment in row['attachments']:
+            attachment['name'] = 'same.pdf'
+        if reverse:
+            row['attachments'].reverse()
+        rows.append(row)
+        expected_ids[key] = sorted([f'{key}-{i}' for i in range(len(proofs))] + supports)
+        expected_pages.append(sorted(f'{role.upper()} {key} P0' for role in proofs))
+        expected_pages.extend([f'OTHER {marker} P0'] for marker in supports)
+
+    output, _, payload = package(rows)
+    with pymupdf.open(output / 'report.pdf') as pdf:
+        pages = [sorted(page.get_text().splitlines()) for page in list(pdf)[1:]]
+        assert sorted(pages) == sorted(expected_pages)
+    for item in payload['items']:
+        for order in permutations(item['attachments']):
+            selected = selected_attachments({**item, 'attachments': order})
+            assert sorted(a['id'] for a in selected) == expected_ids[item['id']]
 
 
 def test_material_rule_cannot_pull_proofs_out_of_summary_order(tmp_path, package):

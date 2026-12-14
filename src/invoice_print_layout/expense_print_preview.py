@@ -13,7 +13,7 @@ import pymupdf
 from invoice_print_layout.layout import A4_HEIGHT, A4_WIDTH
 from invoice_print_layout.payment_layout import append_invoice_payments, append_payments
 from invoice_print_layout.reimbursement import (
-    _full_pages, compose_matter, selected_attachments, validate_ride_originals, validate_courier_originals,
+    _full_pages, compose_matter, selected_attachments, validate_selected_originals,
 )
 from invoice_print_layout.report_source import ReportSource
 from invoice_print_layout.workbench_runtime import source_build_id
@@ -35,9 +35,9 @@ def _preview_attachments(item: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _source_hashes(store: ReportSource, item: dict[str, Any]) -> list[dict[str, str]]:
     if item['complete'] and invoice_trip_required(item):
-        validate_ride_originals(store, item)
+        validate_selected_originals(store, item, '打车')
     if item['complete'] and invoice_waybill_required(item):
-        validate_courier_originals(store, item)
+        validate_selected_originals(store, item, '快递')
     return [{'id': attachment['id'], 'role': attachment['role'],
              'sha256': hashlib.sha256(store.attachment_path(attachment['id'])[0].read_bytes()).hexdigest()}
             for attachment in _preview_attachments(item)]
